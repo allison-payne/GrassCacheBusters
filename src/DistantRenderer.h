@@ -125,7 +125,9 @@ float4 PSMain(PSIn input) : SV_TARGET
         int2 dpx = int2(uv * max(gDepthInfo.xy, float2(1.0, 1.0)));
         dpx = clamp(dpx, int2(0, 0), max(int2(gDepthInfo.xy) - 1, int2(0, 0)));
         float sceneDepth = gSceneDepth.Load(int3(dpx, 0));
-        if (input.pos.z > sceneDepth + 0.00010)
+        // Verified empirically against DST[3] (float_1/float_3): closer occluders have larger depth
+        // relative to our clip Z, so discard grass fragments that fail behind the occluder.
+        if (input.pos.z < sceneDepth - 0.00010)
             discard;
     }
 
@@ -479,6 +481,17 @@ float4 PSMain(PSIn input) : SV_TARGET
 			auto* rd = RE::BSGraphics::RendererData::GetSingleton();
 			if (!rd || !rd->device || !rd->context || !a_sc) {
 				return;
+			}
+			// Never draw over pause, main menu, loading screens, or Pip-Boy
+			if (auto* ui = RE::UI::GetSingleton()) {
+				if (ui->menuMode > 0 ||
+					ui->GetMenuOpen("MainMenu") ||
+					ui->GetMenuOpen("LoadingMenu") ||
+					ui->GetMenuOpen("FaderMenu") ||
+					ui->GetMenuOpen("PauseMenu") ||
+					ui->GetMenuOpen("PipboyMenu")) {
+					return;
+				}
 			}
 			// Never draw over pause, main menu, loading screens, or Pip-Boy
 			if (auto* ui = RE::UI::GetSingleton()) {

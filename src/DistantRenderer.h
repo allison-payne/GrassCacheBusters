@@ -7,6 +7,7 @@
 
 #include <RE/Bethesda/BSGraphics.h>
 #include <RE/Bethesda/Calendar.h>
+#include <RE/Bethesda/Main.h>
 #include <RE/Bethesda/TESCamera.h>
 #include <RE/Bethesda/UI.h>
 #include <RE/NetImmerse/NiCamera.h>
@@ -617,13 +618,17 @@ float4 PSMain(PSIn input) : SV_TARGET
 					return;
 				}
 			}
-			auto* pcam = RE::PlayerCamera::GetSingleton();
-			if (!pcam || !pcam->cameraRoot) {
-				return;
-			}
-			auto* niCam = FindNiCamera(pcam->cameraRoot.get());
+			// Use the exact NiCamera Fallout 4 uses to render DST[3] and rt0=10 (avoids pitch/FOV mismatch!).
+			RE::NiCamera* niCam = RE::Main::WorldRootCamera();
 			if (!niCam) {
-				return;
+				auto* pcam = RE::PlayerCamera::GetSingleton();
+				if (!pcam || !pcam->cameraRoot) {
+					return;
+				}
+				niCam = FindNiCamera(pcam->cameraRoot.get());
+				if (!niCam) {
+					return;
+				}
 			}
 			if (!EnsureResources(rd->device)) {
 				return;

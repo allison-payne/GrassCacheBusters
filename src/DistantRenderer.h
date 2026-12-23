@@ -177,6 +177,7 @@ float4 PSMain(PSIn input) : SV_TARGET
     float3 nightFog = float3(0.02, 0.03, 0.05);
     float3 fogCol = lerp(nightFog, dayFog, smoothstep(0.04, 0.80, ambient));
     float tipShade = lerp(0.46, 0.86, saturate(input.uv.y));
+    float isLinearHDR = (gScreenInfo.z < 0.5) ? 1.0 : 0.0;
 
     if (gScreenInfo.w > 0.5)
     {
@@ -184,9 +185,11 @@ float4 PSMain(PSIn input) : SV_TARGET
         float alpha = tex.a * input.fade;
         if (alpha < 0.22)
             discard;
-        float3 col = tex.rgb * lerp(0.82, 1.04, gTint.a) * tipShade * ambient;
-        col = lerp(col, fogCol, fogFactor * 0.62);
-        return float4(col, alpha * lerp(1.0, 0.72, fogFactor));
+        float3 baseCol = lerp(tex.rgb, pow(max(tex.rgb, 0.0), 2.2), isLinearHDR);
+        float3 fogLinear = lerp(fogCol, pow(max(fogCol, 0.0), 2.2), isLinearHDR);
+        float3 col = baseCol * lerp(0.82, 1.04, gTint.a) * tipShade * ambient;
+        col = lerp(col, fogLinear, fogFactor * 0.45);
+        return float4(col, alpha * lerp(1.0, 0.78, fogFactor));
     }
 
     // Fallback tapered blade mask if NIF/DDS didn't load
@@ -350,65 +353,35 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ID3D11DepthStencilView* a_pDSV)
 		{
 			auto& self = GetSingleton();
-			if (self.traceActive_.load(std::memory_order_relaxed) && a_pDSV && self.resolvedDepthIdx_ >= 0 && self.resolvedDepthIdx_ < 13) {
-				if (auto* rd = RE::BSGraphics::RendererData::GetSingleton()) {
-					const auto& dt = rd->depthStencilTargets[self.resolvedDepthIdx_];
-					int dsvKind = -1;
-					for (int k = 0; k < 4; ++k) {
-						if (a_pDSV == dt.dsView[k]) { dsvKind = k; break; }
-						if (a_pDSV == dt.dsViewReadOnlyDepth[k]) { dsvKind = 10 + k; break; }
-						if (a_pDSV == dt.dsViewReadOnlyStencil[k]) { dsvKind = 20 + k; break; }
-						if (a_pDSV == dt.dsViewReadOnlyDepthStencil[k]) { dsvKind = 30 + k; break; }
-					}
-					if (dsvKind >= 0 && self.traceSeq_ < 48) {
-						int rtIdx = -1;
-						int rtFmt = -1;
-						UINT rtW = 0, rtH = 0;
-						if (a_numViews > 0 && a_ppRTVs && a_ppRTVs[0]) {
-							for (int i = 0; i < 101; ++i) {
-								if (rd->renderTargets[i].rtView == a_ppRTVs[0]) { rtIdx = i; break; }
-							}
-							if (a_ppRTVs[0] == rd->renderWindow[0].swapChainRenderTarget.rtView) {
-								rtIdx = 999;
-							}
-							D3D11_RENDER_TARGET_VIEW_DESC rvd{};
-							a_ppRTVs[0]->GetDesc(&rvd);
-							rtFmt = static_cast<int>(rvd.Format);
-							ID3D11Resource* res = nullptr;
-							a_ppRTVs[0]->GetResource(&res);
-							if (res) {
-								ID3D11Texture2D* tex = nullptr;
-								if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex))) && tex) {
-									D3D11_TEXTURE2D_DESC td{};
-									tex->GetDesc(&td);
-									rtW = td.Width;
-									rtH = td.Height;
-									tex->Release();
-								}
-								res->Release();
-							}
-						}
-						REX::INFO("SGC [PassTrace] #{:02d}: nRTV={} rt0={} ({}x{} fmt={}) dsvKind={}"sv,
-							self.traceSeq_++, a_numViews, rtIdx, rtW, rtH, rtFmt, dsvKind);
-					}
-				}
-			}
 			self.realOMSetRT_(a_ctx, a_numViews, a_ppRTVs, a_pDSV);
+
+			if (self.inDraw_ || self.drewThisFrame_ || self.resolvedDepthIdx_ < 0 || self.resolvedDepthIdx_ >= 13) {
+				return;
+			}
+			if (a_numViews != 1 || !a_ppRTVs || !a_ppRTVs[0] || !a_pDSV) {
+				return;
+			}
+			auto* rd = RE::BSGraphics::RendererData::GetSingleton();
+			if (!rd || !rd->renderTargets[10].rtView) {
+				return;
+			}
+			const auto& dt = rd->depthStencilTargets[self.resolvedDepthIdx_];
+			// Inject right on the first pre-forward kMAIN HDR pass (rt0=10, DST[3] read-only hardware depth)
+			// BEFORE sky, hair, water, glass, volumetric fog, FSR, and tonemapping!
+			if (a_ppRTVs[0] == rd->renderTargets[10].rtView && a_pDSV == dt.dsViewReadOnlyDepth[0]) {
+				self.drewThisFrame_ = true;
+				self.inDraw_ = true;
+				self.RenderFrame(nullptr, a_ppRTVs[0], a_pDSV, static_cast<UINT>(self.depthW_), static_cast<UINT>(self.depthH_), true);
+				self.inDraw_ = false;
+			}
 		}
 
 		static HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* a_sc, UINT a_sync, UINT a_flags)
 		{
 			auto& self = GetSingleton();
-			if (self.traceActive_.load(std::memory_order_relaxed)) {
-				self.traceActive_.store(false, std::memory_order_relaxed);
-				REX::INFO("SGC [PassTrace]: frame trace complete ({} entries)"sv, self.traceSeq_);
-			}
-			self.RenderFrame(a_sc);
-			if (self.traceState_ == 1 && self.resolvedDepthIdx_ >= 0) {
-				self.traceState_ = 2;
-				self.traceSeq_ = 0;
-				self.traceActive_.store(true, std::memory_order_relaxed);
-				REX::INFO("SGC [PassTrace]: arming single-frame OMSetRenderTargets trace for DST[{}]"sv, self.resolvedDepthIdx_);
+			self.drewThisFrame_ = false;
+			if (!self.depthProbed_) {
+				self.RenderFrame(a_sc, nullptr, nullptr, 0, 0, false);
 			}
 			return self.realPresent_(a_sc, a_sync, a_flags);
 		}
@@ -599,13 +572,19 @@ float4 PSMain(PSIn input) : SV_TARGET
 			a_cb.tint[3] = 1.0f;
 		}
 
-		void RenderFrame(IDXGISwapChain* a_sc)
+		void RenderFrame(
+			IDXGISwapChain* a_sc,
+			ID3D11RenderTargetView* a_overrideRTV,
+			ID3D11DepthStencilView* a_overrideDSV,
+			UINT a_overrideW,
+			UINT a_overrideH,
+			bool a_hardwareDepth)
 		{
 			if (!cfg_ || !cfg_->distantEnabled || !cfg_->distantRenderEnabled) {
 				return;
 			}
 			auto* rd = RE::BSGraphics::RendererData::GetSingleton();
-			if (!rd || !rd->device || !rd->context || !a_sc) {
+			if (!rd || !rd->device || !rd->context || (!a_sc && !a_overrideRTV)) {
 				return;
 			}
 			// Never draw over pause, main menu, loading screens, or Pip-Boy
@@ -673,10 +652,12 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ID3D11DeviceContext* ctx = rd->context;
 			StateGuard guard(ctx);
 
-			ID3D11RenderTargetView* backRTV = rd->renderWindow[0].swapChainRenderTarget.rtView;
+			ID3D11RenderTargetView* backRTV = a_overrideRTV ? a_overrideRTV : rd->renderWindow[0].swapChainRenderTarget.rtView;
 			if (!backRTV) {
 				return;
 			}
+			const float targetW = a_overrideW > 0 ? static_cast<float>(a_overrideW) : static_cast<float>(rd->renderWindow[0].windowWidth);
+			const float targetH = a_overrideH > 0 ? static_cast<float>(a_overrideH) : static_cast<float>(rd->renderWindow[0].windowHeight);
 			ID3D11ShaderResourceView* depthSRV = nullptr;
 			ID3D11DepthStencilView* depthDSV = nullptr;
 			++frameCounter_;
@@ -745,7 +726,10 @@ float4 PSMain(PSIn input) : SV_TARGET
 				}
 			}
 			const int dIdx = (resolvedDepthIdx_ >= 0) ? resolvedDepthIdx_ : cfg_->distantDepthTargetIdx;
-			if (dIdx >= 0 && dIdx < 13) {
+			if (a_hardwareDepth && a_overrideDSV) {
+				depthDSV = a_overrideDSV;
+				depthSRV = nullptr;
+			} else if (dIdx >= 0 && dIdx < 13) {
 				const auto& dt = rd->depthStencilTargets[dIdx];
 				if (depthSameRes_ && dt.dsViewReadOnlyDepth[0]) {
 					depthDSV = dt.dsViewReadOnlyDepth[0];
@@ -767,8 +751,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 			cb.eyePos[0] = eye.x; cb.eyePos[1] = eye.y; cb.eyePos[2] = eye.z;
 			cb.time = std::chrono::duration<float>(std::chrono::steady_clock::now() - startTime_).count();
 			SetSeasonTint(cb);
-			cb.screenInfo[0] = static_cast<float>(rd->renderWindow[0].windowWidth);
-			cb.screenInfo[1] = static_cast<float>(rd->renderWindow[0].windowHeight);
+			cb.screenInfo[0] = targetW;
+			cb.screenInfo[1] = targetH;
 			cb.screenInfo[2] = depthSRV ? 1.0f : 0.0f;
 			if (!depthSRV && !depthDSV) {
 				return;
@@ -799,8 +783,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 
 			ctx->OMSetRenderTargets(1, &backRTV, depthDSV);
 			D3D11_VIEWPORT vp{};
-			vp.Width = static_cast<float>(rd->renderWindow[0].windowWidth);
-			vp.Height = static_cast<float>(rd->renderWindow[0].windowHeight);
+			vp.Width = targetW;
+			vp.Height = targetH;
 			vp.MinDepth = 0.0f;
 			vp.MaxDepth = 1.0f;
 			ctx->RSSetViewports(1, &vp);
@@ -869,9 +853,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 		Present_t realPresent_ = nullptr;
 		OMSetRT_t realOMSetRT_ = nullptr;
 		std::atomic<bool> hookInstalled_{ false };
-		std::atomic<bool> traceActive_{ false };
-		int traceState_ = 1;
-		int traceSeq_ = 0;
+		bool inDraw_ = false;
+		bool drewThisFrame_ = false;
 		bool resourcesReady_ = false;
 		bool depthProbed_ = false;
 		bool depthSameRes_ = false;

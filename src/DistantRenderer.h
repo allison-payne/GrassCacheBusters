@@ -6,6 +6,7 @@
 #include "SeasonRouter.h"
 
 #include <RE/Bethesda/BSGraphics.h>
+#include <RE/Bethesda/Calendar.h>
 #include <RE/Bethesda/TESCamera.h>
 #include <RE/Bethesda/UI.h>
 #include <RE/NetImmerse/NiCamera.h>
@@ -121,20 +122,6 @@ PSIn VSMain(VSIn input)
 
 float4 PSMain(PSIn input) : SV_TARGET
 {
-    if (gDepthInfo.z > 1.5)
-    {
-        float2 uv = saturate(input.pos.xy / max(gScreenInfo.xy, float2(1.0, 1.0)));
-        int2 dpx = int2(uv * max(gDepthInfo.xy, float2(1.0, 1.0)));
-        dpx = clamp(dpx, int2(0, 0), max(int2(gDepthInfo.xy) - 1, int2(0, 0)));
-        float sd = gSceneDepth.Load(int3(dpx, 0));
-        float3 dcol;
-        if (sd >= 0.9999)      dcol = float3(1.0, 0.0, 1.0);   // MAGENTA = empty/sky/unwritten
-        else if (sd >= 0.995)  dcol = float3(0.15, 0.45, 1.0); // BLUE = far (>3000u)
-        else if (sd >= 0.970)  dcol = float3(0.15, 1.0, 0.25); // GREEN = mid (500..3000u)
-        else                   dcol = float3(0.12, 0.12, 0.12);// DARK = near (<500u)
-        return float4(dcol, 0.55);
-    }
-
     if (gScreenInfo.z > 0.5)
     {
         float2 uv = saturate(input.pos.xy / max(gScreenInfo.xy, float2(1.0, 1.0)));
@@ -144,6 +131,16 @@ float4 PSMain(PSIn input) : SV_TARGET
         // Standard D3D11 depth (0=near, 1=far): tight ~33 ULP bias prevents foreground bleed-through.
         if (input.pos.z > sceneDepth + 0.000002)
             discard;
+
+        if (gDepthInfo.z > 1.5)
+        {
+            float3 dcol;
+            if (sceneDepth >= 0.9999)      dcol = float3(1.0, 0.0, 1.0);   // MAGENTA = empty/sky/unwritten
+            else if (sceneDepth >= 0.995)  dcol = float3(0.15, 0.45, 1.0); // BLUE = far (>3000u)
+            else if (sceneDepth >= 0.970)  dcol = float3(0.15, 1.0, 0.25); // GREEN = mid (500..3000u)
+            else                           dcol = float3(0.12, 0.12, 0.12);// DARK = near (<500u)
+            return float4(dcol, 0.55);
+        }
     }
 
     if (gDepthInfo.z > 0.5 && gDepthInfo.z < 1.5)
@@ -161,11 +158,14 @@ float4 PSMain(PSIn input) : SV_TARGET
         return float4(bandCol, input.fade);
     }
 
-    // Distance fog / aerial perspective so distant grass blends into atmospheric haze instead of popping forward
+    // Time-of-day ambient brightness (gDepthInfo.w) + distance fog / aerial perspective
+    float ambient = clamp(gDepthInfo.w, 0.06, 1.0);
     float fogFactor = saturate((input.dist - 4000.0) / 14000.0);
     fogFactor = fogFactor * fogFactor * (3.0 - 2.0 * fogFactor);
-    float3 fogCol = lerp(float3(0.58, 0.64, 0.68), gTint.rgb * 0.85 + float3(0.28, 0.31, 0.34), 0.35);
-    float tipShade = lerp(0.58, 0.94, saturate(input.uv.y));
+    float3 dayFog = lerp(float3(0.58, 0.64, 0.68), gTint.rgb * 0.85 + float3(0.28, 0.31, 0.34), 0.35);
+    float3 nightFog = float3(0.05, 0.06, 0.10);
+    float3 fogCol = lerp(nightFog, dayFog, smoothstep(0.08, 0.75, ambient));
+    float tipShade = lerp(0.52, 0.92, saturate(input.uv.y));
 
     if (gScreenInfo.w > 0.5)
     {
@@ -173,7 +173,7 @@ float4 PSMain(PSIn input) : SV_TARGET
         float alpha = tex.a * input.fade;
         if (alpha < 0.22)
             discard;
-        float3 col = tex.rgb * lerp(0.82, 1.04, gTint.a) * tipShade;
+        float3 col = tex.rgb * lerp(0.82, 1.04, gTint.a) * tipShade * ambient;
         col = lerp(col, fogCol, fogFactor * 0.62);
         return float4(col, alpha * lerp(1.0, 0.72, fogFactor));
     }
@@ -185,7 +185,7 @@ float4 PSMain(PSIn input) : SV_TARGET
     if (mask < 0.08)
         discard;
 
-    float3 col = gTint.rgb * tipShade;
+    float3 col = gTint.rgb * tipShade * ambient;
     col = lerp(col, fogCol, fogFactor * 0.62);
     return float4(col, mask * 0.85 * lerp(1.0, 0.72, fogFactor));
 }
@@ -685,9 +685,22 @@ float4 PSMain(PSIn input) : SV_TARGET
 			if (!depthSRV && !depthDSV) {
 				return;
 			}
+			float ambient = 1.0f;
+			if (auto* cal = RE::Calendar::GetSingleton(); cal && cal->gameHour) {
+				const float hr = cal->gameHour->value;
+				// Smooth daylight curve: full bright 9:30-16:30, twilight ramps, dark 20:00-05:30
+				auto smoothstep = [](float e0, float e1, float x) {
+					const float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+					return t * t * (3.0f - 2.0f * t);
+				};
+				const float dawn = smoothstep(5.5f, 9.5f, hr);
+				const float dusk = 1.0f - smoothstep(16.5f, 20.5f, hr);
+				ambient = 0.08f + 0.92f * std::min(dawn, dusk);
+			}
 			cb.depthInfo[0] = depthW_;
 			cb.depthInfo[1] = depthH_;
 			cb.depthInfo[2] = static_cast<float>(cfg_->distantDebugBands);
+			cb.depthInfo[3] = ambient;
 
 			if (SUCCEEDED(ctx->Map(frameCB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
 				std::memcpy(mapped.pData, &cb, sizeof(cb));

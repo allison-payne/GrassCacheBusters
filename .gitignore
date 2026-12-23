@@ -1,0 +1,14 @@
+# Build artifacts
+build/
+.xmake/
+__pycache__/
+*.pyc
+test_out/
+test_*.gid
+
+# Local release staging (re-built by CI or copied manually before publishing)
+dist/
+*.zip
+
+# Keep local Nexus marketing assets out of git history
+release-assets/

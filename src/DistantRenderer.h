@@ -366,12 +366,28 @@ float4 PSMain(PSIn input) : SV_TARGET
 				return;
 			}
 			const auto& dt = rd->depthStencilTargets[self.resolvedDepthIdx_];
-			// Inject right on the first pre-forward kMAIN HDR pass (rt0=10, DST[3] read-only hardware depth)
-			// BEFORE sky, hair, water, glass, volumetric fog, FSR, and tonemapping!
-			if (a_ppRTVs[0] == rd->renderTargets[10].rtView && a_pDSV == dt.dsViewReadOnlyDepth[0]) {
+			if (a_ppRTVs[0] != rd->renderTargets[10].rtView) {
+				return;
+			}
+			const bool isRW = (a_pDSV == dt.dsView[0]);
+			const bool isRO = (a_pDSV == dt.dsViewReadOnlyDepth[0]);
+			if (!isRW && !isRO) {
+				return;
+			}
+			++self.rt10BindSeq_;
+			if (isRW) {
+				self.sawRt10RW_ = true;
+			}
+			const int targetBind = self.cfg_ ? self.cfg_->distantPassBind : 0;
+			const bool match = (targetBind > 0)
+				? (self.rt10BindSeq_ == targetBind)
+				: (self.sawRt10RW_ && isRO);  // #44: first RO rt0=10 AFTER #40 RW (post-sky/clear!)
+			if (match) {
 				self.drewThisFrame_ = true;
 				self.inDraw_ = true;
-				self.RenderFrame(nullptr, a_ppRTVs[0], a_pDSV, static_cast<UINT>(self.depthW_), static_cast<UINT>(self.depthH_), true);
+				// If target bind used RW DSV, still bind RO DSV so DepthWriteMask=ZERO stays safe.
+				ID3D11DepthStencilView* dsvToUse = dt.dsViewReadOnlyDepth[0] ? dt.dsViewReadOnlyDepth[0] : a_pDSV;
+				self.RenderFrame(nullptr, a_ppRTVs[0], dsvToUse, static_cast<UINT>(self.depthW_), static_cast<UINT>(self.depthH_), true);
 				self.inDraw_ = false;
 			}
 		}
@@ -380,6 +396,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 		{
 			auto& self = GetSingleton();
 			self.drewThisFrame_ = false;
+			self.sawRt10RW_ = false;
+			self.rt10BindSeq_ = 0;
 			if (!self.depthProbed_) {
 				self.RenderFrame(a_sc, nullptr, nullptr, 0, 0, false);
 			}
@@ -856,6 +874,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 		std::atomic<bool> hookInstalled_{ false };
 		bool inDraw_ = false;
 		bool drewThisFrame_ = false;
+		bool sawRt10RW_ = false;
+		int rt10BindSeq_ = 0;
 		bool resourcesReady_ = false;
 		bool depthProbed_ = false;
 		bool depthSameRes_ = false;

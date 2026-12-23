@@ -56,6 +56,7 @@ namespace SGC
 		std::size_t distantMaxInstances = 250000;
 		int         distantDepthTargetIdx = 0;
 		int         distantDebugBands = 0;  // 0=off, 1=RGB distance bands, 2=DST depth heatmap
+		int         distantPassBind = 0;    // 0=first RO rt0=10 after RW (#44), else Nth rt0=10 bind
 		bool        workshopExclusion = true;
 		float       workshopClearMargin = 12.0f;
 
@@ -170,6 +171,7 @@ namespace SGC
 				distantMaxDist = static_cast<float>(ReadDouble(L"DistantGrass", L"iMaxDistance", distantMaxDist, path));
 				distantMaxInstances = static_cast<std::size_t>(ReadUInt(L"DistantGrass", L"iMaxInstances", static_cast<std::uint32_t>(distantMaxInstances), path));
 				distantDebugBands = ReadInt(L"DistantGrass", L"iDebugBands", distantDebugBands, path);
+				distantPassBind = ReadInt(L"DistantGrass", L"iPassBind", distantPassBind, path);
 				workshopExclusion = ReadBool(L"DistantGrass", L"bWorkshopExclusion", workshopExclusion, path);
 				workshopClearMargin = static_cast<float>(ReadDouble(L"DistantGrass", L"fWorkshopClearMargin", workshopClearMargin, path));
 				logRewrites = ReadBool(L"Seasons", L"bLogRewrites", logRewrites, path);
@@ -193,6 +195,7 @@ namespace SGC
 			distantMaxInstances = static_cast<std::size_t>(ReadUInt(L"DistantGrass", L"MaxInstances", static_cast<std::uint32_t>(distantMaxInstances), path));
 			distantDepthTargetIdx = ReadInt(L"DistantGrass", L"DepthTargetIndex", distantDepthTargetIdx, path);
 			distantDebugBands = ReadInt(L"DistantGrass", L"DebugBands", distantDebugBands, path);
+			distantPassBind = ReadInt(L"DistantGrass", L"PassBind", distantPassBind, path);
 			workshopExclusion = ReadBool(L"DistantGrass", L"WorkshopExclusion", workshopExclusion, path);
 			workshopClearMargin = static_cast<float>(ReadDouble(L"DistantGrass", L"WorkshopClearMargin", workshopClearMargin, path));
 			logRewrites = ReadBool(L"Seasons", L"LogRewrites", logRewrites, path);

@@ -305,6 +305,11 @@ namespace SGC::DistantGrass
 			return totalInstances_;
 		}
 
+		std::size_t GetLastWorkshopCulled() const noexcept
+		{
+			return lastWorkshopCulled_.load(std::memory_order_relaxed);
+		}
+
 		// Builds a distance-culled, per-NIF batched snapshot ready for instanced rendering.
 		// Smoothly crossfades in across [a_nearStart, a_nearEnd] and out across [a_fadeStart, a_maxDist].
 		void BuildDrawSnapshot(
@@ -321,6 +326,7 @@ namespace SGC::DistantGrass
 			std::unordered_map<std::string, std::size_t> batchIdx;
 			std::vector<WorkshopExclusion::ExclusionBox> workshopBoxes;
 			WorkshopExclusion::Manager::GetSingleton().Snapshot(workshopBoxes);
+			std::size_t wsCulled = 0;
 			std::lock_guard lock(mutex_);
 
 			for (const auto& [_key, gidCell] : cells_) {
@@ -367,6 +373,7 @@ namespace SGC::DistantGrass
 									}
 								}
 								if (blocked) {
+									++wsCulled;
 									continue;
 								}
 							}
@@ -390,6 +397,7 @@ namespace SGC::DistantGrass
 					}
 				}
 			}
+			lastWorkshopCulled_.store(wsCulled, std::memory_order_relaxed);
 		}
 
 	private:
@@ -397,7 +405,15 @@ namespace SGC::DistantGrass
 		{
 			while (!stop_.load(std::memory_order_acquire)) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(500));
-				if (!g_cfg_ || !g_cfg_->distantEnabled) {
+				if (!g_cfg_) {
+					continue;
+				}
+				if (g_cfg_->ReloadIfChanged()) {
+					REX::INFO("SGC [Config]: hot-reloaded INI/MCM (render={}, near={:.0f}..{:.0f}, workshop={}, margin={:.1f}, forceSeason={}, debugBands={})"sv,
+						g_cfg_->distantRenderEnabled, g_cfg_->distantNearFadeStart, g_cfg_->distantNearFadeEnd,
+						g_cfg_->workshopExclusion, g_cfg_->workshopClearMargin, g_cfg_->forceSeason, g_cfg_->distantDebugBands);
+				}
+				if (!g_cfg_->distantEnabled) {
 					continue;
 				}
 				UpdateRing();
@@ -528,6 +544,7 @@ namespace SGC::DistantGrass
 		std::atomic<bool>                        running_{ false };
 		std::atomic<bool>                        stop_{ false };
 		std::atomic<bool>                        seasonDirty_{ false };
+		std::atomic<std::size_t>                 lastWorkshopCulled_{ 0 };
 		std::mutex                               mutex_;
 		std::unordered_map<std::string, GidCell> cells_;
 		std::unordered_set<std::string>          missing_;

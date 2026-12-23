@@ -842,8 +842,9 @@ float4 PSMain(PSIn input) : SV_TARGET
 				const float cz = cb.viewProj[8] * px + cb.viewProj[9] * py + cb.viewProj[10] * pz + cb.viewProj[11];
 				const float cw = cb.viewProj[12] * px + cb.viewProj[13] * py + cb.viewProj[14] * pz + cb.viewProj[15];
 				const float invW = (std::abs(cw) > 1e-5f) ? (1.0f / cw) : 0.0f;
-				REX::INFO("SGC [Renderer]: Stage1B drew {} inst ({}/{} realNIF, depthSRV={}) at ({:.0f},{:.0f},{:.0f}) | sample0=({:.0f},{:.0f},{:.0f}) clipW={:.1f} ndc=({:.2f},{:.2f},{:.4f}) n={:.1f} f={:.0f}"sv,
+				REX::INFO("SGC [Renderer]: Stage1B drew {} inst ({}/{} realNIF, depthSRV={}, wsCulled={}) at ({:.0f},{:.0f},{:.0f}) | sample0=({:.0f},{:.0f},{:.0f}) clipW={:.1f} ndc=({:.2f},{:.2f},{:.4f}) n={:.1f} f={:.0f}"sv,
 					gpuInstances_.size(), realMeshBatches, ranges.size(), depthSRV != nullptr,
+					DistantGrass::RingManager::GetSingleton().GetLastWorkshopCulled(),
 					eye.x, eye.y, eye.z, px, py, pz, cw, cx * invW, cy * invW, cz * invW,
 					niCam->viewFrustum.near, niCam->viewFrustum.far);
 			}

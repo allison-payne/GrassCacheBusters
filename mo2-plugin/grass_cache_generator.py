@@ -43,15 +43,25 @@ DEFAULT_SEASONS = ["Winter", "Spring", "Summer", "Autumn"]
 _HERE = Path(__file__).resolve().parent
 
 
+DEFAULT_FALLBACK_WORLDS = ["Commonwealth", "NukaWorld", "DLC03FarHarbor", "DiamondCity"]
+
+
 def _detect_f4se_dir() -> Path:
-    """Resolve My Games\\Fallout4\\F4SE via USERPROFILE/Documents (handles OneDrive & custom docs)."""
-    for cand in (
-        Path(os.environ.get("F4_DOCS_DIR", "")) / "My Games" / "Fallout4" / "F4SE" if os.environ.get("F4_DOCS_DIR") else None,
-        Path(r"S:\Documents\My Games\Fallout4\F4SE"),
+    """Resolve My Games\\Fallout4\\F4SE via env/USERPROFILE/OneDrive (handles custom docs)."""
+    candidates: list[Path] = []
+    if os.environ.get("F4_DOCS_DIR"):
+        candidates.append(Path(os.environ["F4_DOCS_DIR"]) / "My Games" / "Fallout4" / "F4SE")
+    candidates.extend([
         Path.home() / "Documents" / "My Games" / "Fallout4" / "F4SE",
         Path.home() / "OneDrive" / "Documents" / "My Games" / "Fallout4" / "F4SE",
-    ):
-        if cand is not None and cand.is_dir():
+        Path(r"S:\Documents\My Games\Fallout4\F4SE"),
+    ])
+    # Prefer the first dir that already contains the manifest
+    for cand in candidates:
+        if (cand / "GrassWorldspaces-Manifest.json").is_file():
+            return cand
+    for cand in candidates:
+        if cand.is_dir():
             return cand
     return Path.home() / "Documents" / "My Games" / "Fallout4" / "F4SE"
 
@@ -218,7 +228,14 @@ class GrassCacheDialog(QDialog):
     def _load_manifest(self) -> None:
         self.ws_list.clear()
         if not DEFAULT_MANIFEST.is_file():
-            self._append_log(f"[WARN] Manifest not found: {DEFAULT_MANIFEST}")
+            self._append_log(f"[INFO] Manifest not found at {DEFAULT_MANIFEST} — using default playable worldspaces.")
+            self._append_log("[INFO] Run WorldspacesWithGrass_FO4.pas in xEdit to add modded/custom worldspaces.")
+            for edid in DEFAULT_FALLBACK_WORLDS:
+                item = QListWidgetItem(f"{edid}  —  (default fallback)")
+                item.setData(Qt.ItemDataRole.UserRole, edid)
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(Qt.CheckState.Checked)
+                self.ws_list.addItem(item)
             return
         try:
             data = json.loads(DEFAULT_MANIFEST.read_text(encoding="utf-8"))

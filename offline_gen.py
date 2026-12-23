@@ -36,7 +36,7 @@ MODS_ROOT = Path(r"E:\MO2 Fallout 4\mods")
 DATA_ROOT = Path(r"E:\SteamLibrary\steamapps\common\Fallout 4\Data")
 DEFAULT_PROFILE = Path(r"E:\MO2 Fallout 4\profiles\Default")
 DEFAULT_OUT_ROOT = Path(r"E:\MO2 Fallout 4\mods\Cache - Grass\Grass")
-DEFAULT_PROGRESS = Path(r"S:\Documents\My Games\Fallout4\F4SE\SeasonGrassCache-Progress.json")
+DEFAULT_PROGRESS = Path.home() / "Documents" / "My Games" / "Fallout4" / "F4SE" / "SeasonGrassCache-Progress.json"
 
 OFFICIAL_MASTERS = [
     "Fallout4.esm",

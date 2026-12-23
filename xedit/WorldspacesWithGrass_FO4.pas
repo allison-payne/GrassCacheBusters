@@ -4,8 +4,8 @@ unit WorldspacesWithGrass_FO4;
   Scans the active Fallout 4 load order in FO4Edit/xEdit for every exterior
   Worldspace (WRLD) that contains Landscape (LAND) records, computes populated
   cell grid bounds (minX..maxX, minY..maxY), and writes:
-    - S:\Documents\My Games\Fallout4\F4SE\GrassWorldspaces.txt
-    - S:\Documents\My Games\Fallout4\F4SE\GrassWorldspaces-Manifest.json
+    - <My Documents>\My Games\Fallout4\F4SE\GrassWorldspaces.txt
+    - <My Documents>\My Games\Fallout4\F4SE\GrassWorldspaces-Manifest.json
   Run on ANY plugin (Apply Script -> WorldspacesWithGrass_FO4); Finalize scans
   the full loaded order once using winning WRLD overrides.
 }
@@ -23,6 +23,45 @@ begin
   Result := StringReplace(Result, '"', '\"', [rfReplaceAll]);
 end;
 
+function DetectF4seDir: string;
+var
+  envDocs, userProf, cand: string;
+begin
+  envDocs := GetEnvironmentVariable('F4_DOCS_DIR');
+  if envDocs <> '' then begin
+    cand := IncludeTrailingPathDelimiter(envDocs) + 'My Games\Fallout4\F4SE\';
+    if DirectoryExists(cand) or ForceDirectories(cand) then begin
+      Result := cand;
+      Exit;
+    end;
+  end;
+
+  userProf := GetEnvironmentVariable('USERPROFILE');
+  if userProf <> '' then begin
+    // Standard Documents location
+    cand := IncludeTrailingPathDelimiter(userProf) + 'Documents\My Games\Fallout4\F4SE\';
+    if DirectoryExists(cand) then begin
+      Result := cand;
+      Exit;
+    end;
+    // OneDrive-redirected Documents location
+    cand := IncludeTrailingPathDelimiter(userProf) + 'OneDrive\Documents\My Games\Fallout4\F4SE\';
+    if DirectoryExists(cand) then begin
+      Result := cand;
+      Exit;
+    end;
+    // Create standard Documents\My Games\Fallout4\F4SE if neither exists yet
+    cand := IncludeTrailingPathDelimiter(userProf) + 'Documents\My Games\Fallout4\F4SE\';
+    if ForceDirectories(cand) then begin
+      Result := cand;
+      Exit;
+    end;
+  end;
+
+  // Last-resort fallback next to xEdit scripts folder
+  Result := IncludeTrailingPathDelimiter(wbScriptsPath);
+end;
+
 function Initialize: integer;
 begin
   Result := 0;
@@ -34,9 +73,10 @@ begin
   slOutJson := TStringList.Create;
   slComma := TStringList.Create;
 
-  outDir := 'S:\Documents\My Games\Fallout4\F4SE\';
+  outDir := DetectF4seDir;
   if not DirectoryExists(outDir) then
     ForceDirectories(outDir);
+  AddMessage('WorldspacesWithGrass_FO4 output dir: ' + outDir);
 end;
 
 function Process(e: IInterface): integer;

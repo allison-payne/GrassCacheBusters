@@ -95,6 +95,7 @@ struct PSIn
     float4 pos  : SV_POSITION;
     float2 uv   : TEXCOORD0;
     float  fade : TEXCOORD1;
+    float  dist : TEXCOORD2;
 };
 
 PSIn VSMain(VSIn input)
@@ -114,6 +115,7 @@ PSIn VSMain(VSIn input)
     o.pos = mul(gViewProj, float4(worldPos, 1.0));
     o.uv = input.uv;
     o.fade = input.meta.y;
+    o.dist = length(worldPos - gEyePos);
     return o;
 }
 
@@ -125,10 +127,16 @@ float4 PSMain(PSIn input) : SV_TARGET
         int2 dpx = int2(uv * max(gDepthInfo.xy, float2(1.0, 1.0)));
         dpx = clamp(dpx, int2(0, 0), max(int2(gDepthInfo.xy) - 1, int2(0, 0)));
         float sceneDepth = gSceneDepth.Load(int3(dpx, 0));
-        // Standard D3D11 depth (0=near, 1=far): discard if grass fragment is farther than sceneDepth.
-        if (input.pos.z > sceneDepth + 0.00010)
+        // Standard D3D11 depth (0=near, 1=far): tight ~33 ULP bias prevents foreground bleed-through.
+        if (input.pos.z > sceneDepth + 0.000002)
             discard;
     }
+
+    // Distance fog / aerial perspective so distant grass blends into atmospheric haze instead of popping forward
+    float fogFactor = saturate((input.dist - 4000.0) / 14000.0);
+    fogFactor = fogFactor * fogFactor * (3.0 - 2.0 * fogFactor);
+    float3 fogCol = lerp(float3(0.58, 0.64, 0.68), gTint.rgb * 0.85 + float3(0.28, 0.31, 0.34), 0.35);
+    float tipShade = lerp(0.58, 0.94, saturate(input.uv.y));
 
     if (gScreenInfo.w > 0.5)
     {
@@ -136,7 +144,9 @@ float4 PSMain(PSIn input) : SV_TARGET
         float alpha = tex.a * input.fade;
         if (alpha < 0.22)
             discard;
-        return float4(tex.rgb * lerp(0.85, 1.08, gTint.a), alpha);
+        float3 col = tex.rgb * lerp(0.82, 1.04, gTint.a) * tipShade;
+        col = lerp(col, fogCol, fogFactor * 0.62);
+        return float4(col, alpha * lerp(1.0, 0.72, fogFactor));
     }
 
     // Fallback tapered blade mask if NIF/DDS didn't load
@@ -146,9 +156,9 @@ float4 PSMain(PSIn input) : SV_TARGET
     if (mask < 0.08)
         discard;
 
-    float shade = lerp(0.55, 1.18, input.uv.y);
-    float3 col = gTint.rgb * shade;
-    return float4(col, mask * 0.85);
+    float3 col = gTint.rgb * tipShade;
+    col = lerp(col, fogCol, fogFactor * 0.62);
+    return float4(col, mask * 0.85 * lerp(1.0, 0.72, fogFactor));
 }
 )";
 
@@ -492,17 +502,6 @@ float4 PSMain(PSIn input) : SV_TARGET
 					return;
 				}
 			}
-			// Never draw over pause, main menu, loading screens, or Pip-Boy
-			if (auto* ui = RE::UI::GetSingleton()) {
-				if (ui->menuMode > 0 ||
-					ui->GetMenuOpen("MainMenu") ||
-					ui->GetMenuOpen("LoadingMenu") ||
-					ui->GetMenuOpen("FaderMenu") ||
-					ui->GetMenuOpen("PauseMenu") ||
-					ui->GetMenuOpen("PipboyMenu")) {
-					return;
-				}
-			}
 			auto* pcam = RE::PlayerCamera::GetSingleton();
 			if (!pcam || !pcam->cameraRoot) {
 				return;
@@ -592,23 +591,11 @@ float4 PSMain(PSIn input) : SV_TARGET
 							rd->context->CopyResource(staging.Get(), dt.texture);
 							D3D11_MAPPED_SUBRESOURCE ms{};
 							if (SUCCEEDED(rd->context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &ms))) {
-								const auto readZ = [&](UINT x, UINT y) {
-									const auto* row = static_cast<const std::uint8_t*>(ms.pData) + static_cast<std::size_t>(y) * ms.RowPitch;
-									std::uint32_t raw = 0;
-									std::memcpy(&raw, row + static_cast<std::size_t>(x) * 4u, 4);
-									return static_cast<float>(raw & 0x00FFFFFFu) / static_cast<float>(0x00FFFFFFu);
-								};
-								const float zTop = readZ(td.Width / 2, td.Height / 8);
-								const float zMid = readZ(td.Width / 2, td.Height / 2);
-								const float zBot = readZ(td.Width / 2, td.Height * 7 / 8);
-								const float zL = readZ(td.Width / 8, td.Height / 2);
-								const float zR = readZ(td.Width * 7 / 8, td.Height / 2);
-								centerDepth = zMid;
+								const auto* row = static_cast<const std::uint8_t*>(ms.pData) + static_cast<std::size_t>(td.Height / 2) * ms.RowPitch;
+								std::uint32_t raw = 0;
+								std::memcpy(&raw, row + static_cast<std::size_t>(td.Width / 2) * 4u, 4);
+								centerDepth = static_cast<float>(raw & 0x00FFFFFFu) / static_cast<float>(0x00FFFFFFu);
 								rd->context->Unmap(staging.Get(), 0);
-								if (zMid > 0.0001f && zMid < 0.99999f) {
-									REX::INFO("SGC [Renderer]: DST[{}] profile top={:.5f} mid={:.5f} bot={:.5f} L={:.5f} R={:.5f}"sv,
-										i, zTop, zMid, zBot, zL, zR);
-								}
 							}
 						}
 					}

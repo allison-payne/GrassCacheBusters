@@ -1,0 +1,588 @@
+#pragma once
+
+#include "Config.h"
+#include "DistantGrass.h"
+#include "SeasonRouter.h"
+
+#include <RE/Bethesda/BSGraphics.h>
+#include <RE/Bethesda/TESCamera.h>
+#include <RE/NetImmerse/NiCamera.h>
+#include <RE/NetImmerse/NiNode.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <dxgi.h>
+#include <wrl/client.h>
+
+#ifdef ERROR
+#undef ERROR
+#endif
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
+
+namespace SGC::DistantRenderer
+{
+	using Microsoft::WRL::ComPtr;
+	using Present_t = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+
+	struct alignas(16) FrameCB
+	{
+		float viewProj[16]{};
+		float eyePos[3]{};
+		float time = 0.0f;
+		float tint[4]{ 0.45f, 0.52f, 0.28f, 1.0f };
+	};
+
+	struct TuftVertex
+	{
+		float pos[3];
+		float uv[2];
+	};
+
+	struct GpuInstance
+	{
+		float row0[4];  // m00, m01, m02, tx
+		float row1[4];  // m10, m11, m12, ty
+		float row2[4];  // m20, m21, m22, tz
+		float meta[4];  // scale, fade, 0, 0
+	};
+
+	inline constexpr const char* kGrassHLSL = R"(
+cbuffer FrameCB : register(b0)
+{
+    row_major float4x4 gViewProj;
+    float3 gEyePos;
+    float  gTime;
+    float4 gTint;
+};
+
+struct VSIn
+{
+    float3 pos  : POSITION;
+    float2 uv   : TEXCOORD0;
+    float4 row0 : INSTANCE0;
+    float4 row1 : INSTANCE1;
+    float4 row2 : INSTANCE2;
+    float4 meta : INSTANCE3;
+};
+
+struct PSIn
+{
+    float4 pos  : SV_POSITION;
+    float2 uv   : TEXCOORD0;
+    float  fade : TEXCOORD1;
+};
+
+PSIn VSMain(VSIn input)
+{
+    PSIn o;
+    float3 localPos = input.pos;
+    // Gentle horizon sway weighted toward blade tips
+    float sway = sin(gTime * 1.35 + input.row0.w * 0.013 + input.row1.w * 0.017) * 6.5 * input.uv.y;
+    localPos.x += sway;
+
+    float4 lp = float4(localPos, 1.0);
+    float3 worldPos;
+    worldPos.x = dot(input.row0, lp);
+    worldPos.y = dot(input.row1, lp);
+    worldPos.z = dot(input.row2, lp);
+
+    o.pos = mul(float4(worldPos, 1.0), gViewProj);
+    o.uv = input.uv;
+    o.fade = input.meta.y;
+    return o;
+}
+
+float4 PSMain(PSIn input) : SV_TARGET
+{
+    // Tapered blade silhouette alpha mask (Stage 1A stand-in until NIF/DDS textures land in 1B)
+    float halfWidth = lerp(0.46, 0.05, input.uv.y);
+    float d = abs(input.uv.x - 0.5);
+    float mask = step(d, halfWidth) * input.fade;
+    if (mask < 0.08)
+        discard;
+
+    float shade = lerp(0.55, 1.18, input.uv.y);
+    float3 col = gTint.rgb * shade;
+    return float4(col, mask * 0.85);
+}
+)";
+
+	struct StateGuard
+	{
+		ID3D11DeviceContext* ctx = nullptr;
+		ID3D11RenderTargetView* rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+		ID3D11DepthStencilView* dsv = nullptr;
+		D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+		UINT numViewports = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+		ID3D11BlendState* blend = nullptr;
+		float blendFactor[4]{};
+		UINT sampleMask = 0xFFFFFFFF;
+		ID3D11DepthStencilState* depth = nullptr;
+		UINT stencilRef = 0;
+		ID3D11RasterizerState* raster = nullptr;
+		ID3D11InputLayout* layout = nullptr;
+		D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+		ID3D11VertexShader* vs = nullptr;
+		ID3D11PixelShader* ps = nullptr;
+		ID3D11Buffer* vsCB = nullptr;
+		ID3D11Buffer* psCB = nullptr;
+		ID3D11Buffer* vb[2]{};
+		UINT vbStrides[2]{};
+		UINT vbOffsets[2]{};
+		ID3D11Buffer* ib = nullptr;
+		DXGI_FORMAT ibFmt = DXGI_FORMAT_UNKNOWN;
+		UINT ibOffset = 0;
+
+		explicit StateGuard(ID3D11DeviceContext* a_ctx) : ctx(a_ctx)
+		{
+			if (!ctx) return;
+			ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, &dsv);
+			ctx->RSGetViewports(&numViewports, viewports);
+			ctx->OMGetBlendState(&blend, blendFactor, &sampleMask);
+			ctx->OMGetDepthStencilState(&depth, &stencilRef);
+			ctx->RSGetState(&raster);
+			ctx->IAGetInputLayout(&layout);
+			ctx->IAGetPrimitiveTopology(&topology);
+			ctx->VSGetShader(&vs, nullptr, nullptr);
+			ctx->PSGetShader(&ps, nullptr, nullptr);
+			ctx->VSGetConstantBuffers(0, 1, &vsCB);
+			ctx->PSGetConstantBuffers(0, 1, &psCB);
+			ctx->IAGetVertexBuffers(0, 2, vb, vbStrides, vbOffsets);
+			ctx->IAGetIndexBuffer(&ib, &ibFmt, &ibOffset);
+		}
+
+		~StateGuard()
+		{
+			if (!ctx) return;
+			ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, dsv);
+			ctx->RSSetViewports(numViewports, viewports);
+			ctx->OMSetBlendState(blend, blendFactor, sampleMask);
+			ctx->OMSetDepthStencilState(depth, stencilRef);
+			ctx->RSSetState(raster);
+			ctx->IASetInputLayout(layout);
+			ctx->IASetPrimitiveTopology(topology);
+			ctx->VSSetShader(vs, nullptr, 0);
+			ctx->PSSetShader(ps, nullptr, 0);
+			ctx->VSSetConstantBuffers(0, 1, &vsCB);
+			ctx->PSSetConstantBuffers(0, 1, &psCB);
+			ctx->IASetVertexBuffers(0, 2, vb, vbStrides, vbOffsets);
+			ctx->IASetIndexBuffer(ib, ibFmt, ibOffset);
+
+			for (auto* p : rtv) if (p) p->Release();
+			if (dsv) dsv->Release();
+			if (blend) blend->Release();
+			if (depth) depth->Release();
+			if (raster) raster->Release();
+			if (layout) layout->Release();
+			if (vs) vs->Release();
+			if (ps) ps->Release();
+			if (vsCB) vsCB->Release();
+			if (psCB) psCB->Release();
+			for (auto* p : vb) if (p) p->Release();
+			if (ib) ib->Release();
+		}
+	};
+
+	class Renderer
+	{
+	public:
+		static Renderer& GetSingleton()
+		{
+			static Renderer s;
+			return s;
+		}
+
+		void Install(Config* a_cfg)
+		{
+			cfg_ = a_cfg;
+			if (!cfg_ || !cfg_->distantEnabled || !cfg_->distantRenderEnabled) {
+				REX::INFO("SGC [Renderer]: standalone D3D11 pass disabled (RenderEnabled=0)"sv);
+				return;
+			}
+			if (hookInstalled_.load(std::memory_order_acquire)) {
+				return;
+			}
+			auto* rd = RE::BSGraphics::RendererData::GetSingleton();
+			if (!rd || !rd->renderWindow[0].swapChain) {
+				REX::WARN("SGC [Renderer]: RendererData/swapChain unavailable; deferring hook"sv);
+				return;
+			}
+			auto** vtbl = *reinterpret_cast<void***>(rd->renderWindow[0].swapChain);
+			if (!vtbl || !vtbl[8]) {
+				REX::WARN("SGC [Renderer]: invalid swapChain vtable"sv);
+				return;
+			}
+			DWORD oldProt = 0;
+			if (!VirtualProtect(&vtbl[8], sizeof(void*), PAGE_READWRITE, &oldProt)) {
+				REX::WARN("SGC [Renderer]: VirtualProtect failed on swapChain::Present"sv);
+				return;
+			}
+			realPresent_ = reinterpret_cast<Present_t>(vtbl[8]);
+			vtbl[8] = reinterpret_cast<void*>(&HookedPresent);
+			VirtualProtect(&vtbl[8], sizeof(void*), oldProt, &oldProt);
+			hookInstalled_.store(true, std::memory_order_release);
+			REX::INFO("SGC [Renderer]: hooked IDXGISwapChain::Present (Stage 1A D3D11 instanced grass LOD, depthIdx={}, maxInst={})"sv,
+				cfg_->distantDepthTargetIdx, cfg_->distantMaxInstances);
+		}
+
+	private:
+		static HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* a_sc, UINT a_sync, UINT a_flags)
+		{
+			auto& self = GetSingleton();
+			self.RenderFrame(a_sc);
+			return self.realPresent_(a_sc, a_sync, a_flags);
+		}
+
+		bool EnsureResources(ID3D11Device* a_dev)
+		{
+			if (resourcesReady_) {
+				return true;
+			}
+			ComPtr<ID3DBlob> vsBlob, psBlob, errBlob;
+			HRESULT hr = D3DCompile(kGrassHLSL, std::strlen(kGrassHLSL), "SGCGrass.hlsl", nullptr, nullptr, "VSMain", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vsBlob, &errBlob);
+			if (FAILED(hr)) {
+				REX::ERROR("SGC [Renderer]: VS compile failed: {}"sv, errBlob ? static_cast<const char*>(errBlob->GetBufferPointer()) : "unknown");
+				return false;
+			}
+			hr = D3DCompile(kGrassHLSL, std::strlen(kGrassHLSL), "SGCGrass.hlsl", nullptr, nullptr, "PSMain", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &psBlob, &errBlob);
+			if (FAILED(hr)) {
+				REX::ERROR("SGC [Renderer]: PS compile failed: {}"sv, errBlob ? static_cast<const char*>(errBlob->GetBufferPointer()) : "unknown");
+				return false;
+			}
+			if (FAILED(a_dev->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &vs_)) ||
+				FAILED(a_dev->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &ps_))) {
+				REX::ERROR("SGC [Renderer]: CreateVertexShader/CreatePixelShader failed"sv);
+				return false;
+			}
+
+			const D3D11_INPUT_ELEMENT_DESC layout[] = {
+				{ "POSITION",  0, DXGI_FORMAT_R32G32B32_FLOAT,    0, 0,  D3D11_INPUT_PER_VERTEX_DATA,   0 },
+				{ "TEXCOORD",  0, DXGI_FORMAT_R32G32_FLOAT,       0, 12, D3D11_INPUT_PER_VERTEX_DATA,   0 },
+				{ "INSTANCE",  0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0,  D3D11_INPUT_PER_INSTANCE_DATA, 1 },
+				{ "INSTANCE",  1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
+				{ "INSTANCE",  2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
+				{ "INSTANCE",  3, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 48, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
+			};
+			if (FAILED(a_dev->CreateInputLayout(layout, static_cast<UINT>(std::size(layout)), vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &inputLayout_))) {
+				REX::ERROR("SGC [Renderer]: CreateInputLayout failed"sv);
+				return false;
+			}
+
+			// 3 intersecting angled cards forming a lush grass tuft stand-in (Stage 1A).
+			constexpr float w = 26.0f;
+			constexpr float h = 48.0f;
+			std::vector<TuftVertex> verts;
+			std::vector<std::uint16_t> inds;
+			for (int i = 0; i < 3; ++i) {
+				const float ang = static_cast<float>(i) * (3.14159265f / 3.0f);
+				const float dx = std::cos(ang) * w;
+				const float dy = std::sin(ang) * w;
+				const std::uint16_t base = static_cast<std::uint16_t>(verts.size());
+				verts.push_back({ { -dx, -dy, 0.0f }, { 0.0f, 0.0f } });
+				verts.push_back({ {  dx,  dy, 0.0f }, { 1.0f, 0.0f } });
+				verts.push_back({ { -dx, -dy, h    }, { 0.0f, 1.0f } });
+				verts.push_back({ {  dx,  dy, h    }, { 1.0f, 1.0f } });
+				inds.push_back(base + 0); inds.push_back(base + 1); inds.push_back(base + 2);
+				inds.push_back(base + 1); inds.push_back(base + 3); inds.push_back(base + 2);
+			}
+			tuftIndexCount_ = static_cast<UINT>(inds.size());
+
+			D3D11_BUFFER_DESC vbd{};
+			vbd.ByteWidth = static_cast<UINT>(verts.size() * sizeof(TuftVertex));
+			vbd.Usage = D3D11_USAGE_IMMUTABLE;
+			vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+			D3D11_SUBRESOURCE_DATA vsd{ verts.data(), 0, 0 };
+			if (FAILED(a_dev->CreateBuffer(&vbd, &vsd, &tuftVB_))) return false;
+
+			D3D11_BUFFER_DESC ibd{};
+			ibd.ByteWidth = static_cast<UINT>(inds.size() * sizeof(std::uint16_t));
+			ibd.Usage = D3D11_USAGE_IMMUTABLE;
+			ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+			D3D11_SUBRESOURCE_DATA isd{ inds.data(), 0, 0 };
+			if (FAILED(a_dev->CreateBuffer(&ibd, &isd, &tuftIB_))) return false;
+
+			D3D11_BUFFER_DESC cbd{};
+			cbd.ByteWidth = sizeof(FrameCB);
+			cbd.Usage = D3D11_USAGE_DYNAMIC;
+			cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+			cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+			if (FAILED(a_dev->CreateBuffer(&cbd, nullptr, &frameCB_))) return false;
+
+			D3D11_RASTERIZER_DESC rsd{};
+			rsd.FillMode = D3D11_FILL_SOLID;
+			rsd.CullMode = D3D11_CULL_NONE;
+			rsd.DepthClipEnable = TRUE;
+			if (FAILED(a_dev->CreateRasterizerState(&rsd, &rasterState_))) return false;
+
+			D3D11_DEPTH_STENCIL_DESC dsd{};
+			dsd.DepthEnable = TRUE;
+			dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+			dsd.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+			if (FAILED(a_dev->CreateDepthStencilState(&dsd, &depthState_))) return false;
+
+			D3D11_BLEND_DESC bld{};
+			bld.RenderTarget[0].BlendEnable = TRUE;
+			bld.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+			bld.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+			bld.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+			bld.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+			bld.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+			bld.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+			bld.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+			if (FAILED(a_dev->CreateBlendState(&bld, &blendState_))) return false;
+
+			startTime_ = std::chrono::steady_clock::now();
+			resourcesReady_ = true;
+			REX::INFO("SGC [Renderer]: D3D11 Stage 1A resources compiled & ready"sv);
+			return true;
+		}
+
+		bool EnsureInstanceCapacity(ID3D11Device* a_dev, std::size_t a_count)
+		{
+			if (a_count <= instanceCap_ && instanceVB_) {
+				return true;
+			}
+			const std::size_t newCap = std::max<std::size_t>(a_count, std::max<std::size_t>(16384, instanceCap_ * 2));
+			D3D11_BUFFER_DESC desc{};
+			desc.ByteWidth = static_cast<UINT>(newCap * sizeof(GpuInstance));
+			desc.Usage = D3D11_USAGE_DYNAMIC;
+			desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+			desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+			ComPtr<ID3D11Buffer> buf;
+			if (FAILED(a_dev->CreateBuffer(&desc, nullptr, &buf))) {
+				return false;
+			}
+			instanceVB_ = std::move(buf);
+			instanceCap_ = newCap;
+			return true;
+		}
+
+		static RE::NiCamera* FindNiCamera(RE::NiAVObject* a_node)
+		{
+			if (!a_node) return nullptr;
+			if (const auto* rtti = a_node->GetRTTI()) {
+				if (rtti->name && std::strcmp(rtti->name, "NiCamera") == 0) {
+					return static_cast<RE::NiCamera*>(a_node);
+				}
+			}
+			if (auto* node = a_node->IsNode()) {
+				for (auto& child : node->children) {
+					if (auto* found = FindNiCamera(child.get())) {
+						return found;
+					}
+				}
+			}
+			return nullptr;
+		}
+
+		static void BuildViewProj(const RE::NiCamera* a_cam, float a_out[16]) noexcept
+		{
+			const auto& f = a_cam->viewFrustum;
+			const float l = f.left, r = f.right, b = f.bottom, t = f.top;
+			const float n = f.near, fa = f.far;
+			const float rl = r - l, tb = t - b, fn = fa - n;
+			if (std::abs(rl) < 1e-5f || std::abs(tb) < 1e-5f || std::abs(fn) < 1e-5f) {
+				std::memset(a_out, 0, sizeof(float) * 16);
+				return;
+			}
+			float proj[4][4]{};
+			if (f.ortho) {
+				proj[0][0] = 2.0f / rl;
+				proj[1][1] = 2.0f / tb;
+				proj[2][2] = 1.0f / fn;
+				proj[0][3] = -(r + l) / rl;
+				proj[1][3] = -(t + b) / tb;
+				proj[2][3] = -n / fn;
+				proj[3][3] = 1.0f;
+			} else {
+				proj[0][0] = (2.0f * n) / rl;
+				proj[1][1] = (2.0f * n) / tb;
+				proj[0][2] = (r + l) / rl;
+				proj[1][2] = (t + b) / tb;
+				proj[2][2] = fa / fn;
+				proj[2][3] = -(fa * n) / fn;
+				proj[3][2] = 1.0f;
+			}
+			const auto& w2c = a_cam->worldToCam;
+			for (int row = 0; row < 4; ++row) {
+				for (int col = 0; col < 4; ++col) {
+					float s = 0.0f;
+					for (int k = 0; k < 4; ++k) {
+						s += proj[row][k] * w2c[k][col];
+					}
+					a_out[row * 4 + col] = s;
+				}
+			}
+		}
+
+		void SetSeasonTint(FrameCB& a_cb) const
+		{
+			switch (SeasonRouter::g_activeSeason.load(std::memory_order_relaxed)) {
+			case 0:  // Winter
+				a_cb.tint[0] = 0.56f; a_cb.tint[1] = 0.58f; a_cb.tint[2] = 0.54f; break;
+			case 1:  // Spring
+				a_cb.tint[0] = 0.36f; a_cb.tint[1] = 0.56f; a_cb.tint[2] = 0.24f; break;
+			case 2:  // Summer
+				a_cb.tint[0] = 0.34f; a_cb.tint[1] = 0.54f; a_cb.tint[2] = 0.20f; break;
+			case 3:  // Autumn
+			default:
+				a_cb.tint[0] = 0.54f; a_cb.tint[1] = 0.44f; a_cb.tint[2] = 0.22f; break;
+			}
+			a_cb.tint[3] = 1.0f;
+		}
+
+		void RenderFrame(IDXGISwapChain* a_sc)
+		{
+			if (!cfg_ || !cfg_->distantEnabled || !cfg_->distantRenderEnabled) {
+				return;
+			}
+			auto* rd = RE::BSGraphics::RendererData::GetSingleton();
+			if (!rd || !rd->device || !rd->context || !a_sc) {
+				return;
+			}
+			auto* pcam = RE::PlayerCamera::GetSingleton();
+			if (!pcam || !pcam->cameraRoot) {
+				return;
+			}
+			auto* niCam = FindNiCamera(pcam->cameraRoot.get());
+			if (!niCam) {
+				return;
+			}
+			if (!EnsureResources(rd->device)) {
+				return;
+			}
+
+			const auto eye = niCam->world.translate;
+			DistantGrass::RingManager::GetSingleton().BuildDrawSnapshot(eye, cfg_->distantFadeStart, cfg_->distantMaxDist, batches_);
+			if (batches_.empty()) {
+				return;
+			}
+
+			gpuInstances_.clear();
+			for (const auto& b : batches_) {
+				for (const auto& di : b.instances) {
+					if (gpuInstances_.size() >= cfg_->distantMaxInstances) {
+						break;
+					}
+					GpuInstance gi{};
+					std::memcpy(gi.row0, &di.mat3x4[0], sizeof(float) * 4);
+					std::memcpy(gi.row1, &di.mat3x4[4], sizeof(float) * 4);
+					std::memcpy(gi.row2, &di.mat3x4[8], sizeof(float) * 4);
+					gi.meta[0] = di.scale;
+					gi.meta[1] = di.fade;
+					gpuInstances_.push_back(gi);
+				}
+				if (gpuInstances_.size() >= cfg_->distantMaxInstances) {
+					break;
+				}
+			}
+			if (gpuInstances_.empty() || !EnsureInstanceCapacity(rd->device, gpuInstances_.size())) {
+				return;
+			}
+
+			ID3D11DeviceContext* ctx = rd->context;
+			StateGuard guard(ctx);
+
+			ID3D11RenderTargetView* backRTV = rd->renderWindow[0].swapChainRenderTarget.rtView;
+			if (!backRTV) {
+				return;
+			}
+			ID3D11DepthStencilView* depthDSV = nullptr;
+			const int dIdx = cfg_->distantDepthTargetIdx;
+			if (dIdx >= 0 && dIdx < 13) {
+				depthDSV = rd->depthStencilTargets[dIdx].dsViewReadOnlyDepth[0];
+			}
+
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (SUCCEEDED(ctx->Map(instanceVB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+				std::memcpy(mapped.pData, gpuInstances_.data(), gpuInstances_.size() * sizeof(GpuInstance));
+				ctx->Unmap(instanceVB_.Get(), 0);
+			} else {
+				return;
+			}
+
+			FrameCB cb{};
+			BuildViewProj(niCam, cb.viewProj);
+			cb.eyePos[0] = eye.x; cb.eyePos[1] = eye.y; cb.eyePos[2] = eye.z;
+			cb.time = std::chrono::duration<float>(std::chrono::steady_clock::now() - startTime_).count();
+			SetSeasonTint(cb);
+
+			if (SUCCEEDED(ctx->Map(frameCB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+				std::memcpy(mapped.pData, &cb, sizeof(cb));
+				ctx->Unmap(frameCB_.Get(), 0);
+			} else {
+				return;
+			}
+
+			ctx->OMSetRenderTargets(1, &backRTV, depthDSV);
+			D3D11_VIEWPORT vp{};
+			vp.Width = static_cast<float>(rd->renderWindow[0].windowWidth);
+			vp.Height = static_cast<float>(rd->renderWindow[0].windowHeight);
+			vp.MinDepth = 0.0f;
+			vp.MaxDepth = 1.0f;
+			ctx->RSSetViewports(1, &vp);
+			ctx->RSSetState(rasterState_.Get());
+			ctx->OMSetDepthStencilState(depthState_.Get(), 0);
+			const float bf[4]{};
+			ctx->OMSetBlendState(blendState_.Get(), bf, 0xFFFFFFFF);
+			ctx->IASetInputLayout(inputLayout_.Get());
+			ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			ctx->VSSetShader(vs_.Get(), nullptr, 0);
+			ctx->PSSetShader(ps_.Get(), nullptr, 0);
+			ID3D11Buffer* cbs[1]{ frameCB_.Get() };
+			ctx->VSSetConstantBuffers(0, 1, cbs);
+			ctx->PSSetConstantBuffers(0, 1, cbs);
+			ID3D11Buffer* vbs[2]{ tuftVB_.Get(), instanceVB_.Get() };
+			UINT strides[2]{ sizeof(TuftVertex), sizeof(GpuInstance) };
+			UINT offsets[2]{ 0, 0 };
+			ctx->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+			ctx->IASetIndexBuffer(tuftIB_.Get(), DXGI_FORMAT_R16_UINT, 0);
+
+			ctx->DrawIndexedInstanced(tuftIndexCount_, static_cast<UINT>(gpuInstances_.size()), 0, 0, 0);
+
+			const auto now = std::chrono::steady_clock::now();
+			if (now - lastLog_ >= std::chrono::seconds(10)) {
+				lastLog_ = now;
+				REX::INFO("SGC [Renderer]: Stage1A drew {} inst ({} batches, depthDSV={}) at ({:.0f},{:.0f},{:.0f})"sv,
+					gpuInstances_.size(), batches_.size(), depthDSV != nullptr, eye.x, eye.y, eye.z);
+			}
+		}
+
+		Config* cfg_ = nullptr;
+		Present_t realPresent_ = nullptr;
+		std::atomic<bool> hookInstalled_{ false };
+		bool resourcesReady_ = false;
+		UINT tuftIndexCount_ = 0;
+		std::size_t instanceCap_ = 0;
+		std::chrono::steady_clock::time_point startTime_{};
+		std::chrono::steady_clock::time_point lastLog_{};
+
+		ComPtr<ID3D11VertexShader> vs_;
+		ComPtr<ID3D11PixelShader> ps_;
+		ComPtr<ID3D11InputLayout> inputLayout_;
+		ComPtr<ID3D11Buffer> tuftVB_;
+		ComPtr<ID3D11Buffer> tuftIB_;
+		ComPtr<ID3D11Buffer> instanceVB_;
+		ComPtr<ID3D11Buffer> frameCB_;
+		ComPtr<ID3D11RasterizerState> rasterState_;
+		ComPtr<ID3D11DepthStencilState> depthState_;
+		ComPtr<ID3D11BlendState> blendState_;
+
+		std::vector<DistantGrass::DrawBatch> batches_;
+		std::vector<GpuInstance> gpuInstances_;
+	};
+}

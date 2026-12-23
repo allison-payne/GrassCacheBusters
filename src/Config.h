@@ -45,11 +45,14 @@ namespace SGC
 
 		// [DistantGrass]
 		bool        distantEnabled = true;
+		bool        distantRenderEnabled = false;  // v2.0 standalone D3D11 pass (opt-in while testing)
 		int         distantInnerRadius = 2;
 		int         distantOuterRadius = 4;
 		float       distantFadeStart = 8000.0f;
 		float       distantMaxDist = 18432.0f;
 		std::size_t distantMaxActiveCells = 64;
+		std::size_t distantMaxInstances = 250000;
+		int         distantDepthTargetIdx = 0;
 
 		static std::filesystem::path GetIniPath()
 		{
@@ -168,11 +171,14 @@ namespace SGC
 				maxStopsPerSession = ReadUInt(L"Precache", L"MaxStopsPerSession", 40, path);
 
 				distantEnabled = ReadBool(L"DistantGrass", L"Enabled", true, path);
+				distantRenderEnabled = ReadBool(L"DistantGrass", L"RenderEnabled", false, path);
 				distantInnerRadius = ReadInt(L"DistantGrass", L"InnerRadius", 2, path);
 				distantOuterRadius = ReadInt(L"DistantGrass", L"OuterRadius", 4, path);
 				distantFadeStart = static_cast<float>(ReadDouble(L"DistantGrass", L"FadeStart", 8000.0, path));
 				distantMaxDist = static_cast<float>(ReadDouble(L"DistantGrass", L"MaxDistance", 18432.0, path));
 				distantMaxActiveCells = static_cast<std::size_t>(ReadUInt(L"DistantGrass", L"MaxActiveCells", 64, path));
+				distantMaxInstances = static_cast<std::size_t>(ReadUInt(L"DistantGrass", L"MaxInstances", 250000, path));
+				distantDepthTargetIdx = ReadInt(L"DistantGrass", L"DepthTargetIndex", 0, path);
 			}
 
 			// NGIO-style marker file overrides Enabled=0 when launched from MO2 plugin

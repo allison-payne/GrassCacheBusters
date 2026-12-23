@@ -522,27 +522,39 @@ def sample_land(land: LandData, lx: float, ly: float) -> tuple[float, tuple[floa
     return z, (0.0, 0.0, 1.0)
 
 
-def passes_water_filter(pz: float, water_h: float, gr: GrassRecord) -> bool:
+def passes_water_filter(
+    pz: float,
+    water_h: float,
+    gr: GrassRecord,
+    water_margin: float = 24.0,
+    skip_underwater: bool = True,
+) -> bool:
     if water_h <= -1e8:
         return True
     diff = pz - water_h
     ufw = float(gr.units_from_water)
     wtype = gr.units_from_water_type
     # Fallout 4 GRAS water types:
-    # 0=AboveAtLeast, 1=AboveAtMost, 2=BelowAtLeast, 3=BelowAtMost, 4=EitherAtLeast, 5=EitherAtMost
+    # 0=AboveAtLeast, 1=AboveAtMost, 2=BelowAtLeast, 3=BelowAtMost,
+    # 4=EitherAtLeast, 5=EitherAtMost, 6=EitherAtLeast(alt), 7=AboveOrBelow/Ignore
+    if skip_underwater and diff < water_margin:
+        return False
     if wtype == 0:
-        return diff >= ufw
+        return diff >= max(ufw, water_margin if skip_underwater else 0.0)
     if wtype == 1:
-        return 0.0 <= diff <= ufw
+        lo = water_margin if skip_underwater else 0.0
+        return lo <= diff <= ufw
     if wtype == 2:
-        return diff <= -ufw
+        return False if skip_underwater else (diff <= -ufw)
     if wtype == 3:
-        return -ufw <= diff <= 0.0
-    if wtype == 4:
-        return abs(diff) >= ufw
+        return False if skip_underwater else (-ufw <= diff <= 0.0)
+    if wtype in (4, 6):
+        return (diff >= max(ufw, water_margin)) if skip_underwater else (abs(diff) >= ufw)
     if wtype == 5:
-        return abs(diff) <= ufw
-    return diff >= 0.0
+        return (water_margin <= diff <= ufw) if skip_underwater else (abs(diff) <= ufw)
+    if wtype == 7:
+        return (diff >= water_margin) if skip_underwater else True
+    return diff >= (water_margin if skip_underwater else 0.0)
 
 
 def compute_vertex_ltex_weights(land: LandData, q: int, vx: int, vy: int) -> dict[int, float]:
@@ -574,6 +586,9 @@ def generate_cell_gid(
     min_grass_size: int = 20,
     max_grass_types: int = 4,
     density_mult: float = 1.0,
+    water_margin: float = 24.0,
+    skip_underwater: bool = True,
+    stats: dict[str, int] | None = None,
 ) -> bytes:
     if land.heights is None:
         return struct.pack("<I", 0)
@@ -656,7 +671,9 @@ def generate_cell_gid(
                     gr = gras_map[gf]
                     if slope_deg < gr.min_slope or slope_deg > gr.max_slope:
                         continue
-                    if not passes_water_filter(pz, land.water_height, gr):
+                    if not passes_water_filter(pz, land.water_height, gr, water_margin=water_margin, skip_underwater=skip_underwater):
+                        if stats is not None:
+                            stats["water_culled"] = stats.get("water_culled", 0) + 1
                         continue
                     # Weighted density roll
                     if rng.random() * 100.0 > (gr.density * min(1.0, wt)):
@@ -749,6 +766,8 @@ def main() -> int:
     ap.add_argument("--min-grass-size", type=int, default=20)
     ap.add_argument("--density-mult", type=float, default=1.0, help="Density multiplier (1.0=default spacing=iMinGrassSize, >1.0 denser)")
     ap.add_argument("--max-grass-types", type=int, default=0, help="0 = use season default (Seasons Change)")
+    ap.add_argument("--water-margin", type=float, default=24.0, help="Keep grass at least N units above water height (default 24.0)")
+    ap.add_argument("--allow-underwater", action="store_true", help="Include underwater/shoreline grass types (e.g. kelp/river grass)")
     ap.add_argument("--cell", nargs=2, type=int, metavar=("X", "Y"), help="Optional single-cell mode")
     ap.add_argument("--skip-existing", action="store_true")
     args = ap.parse_args()
@@ -784,6 +803,8 @@ def main() -> int:
     written = 0
     skipped = 0
     empty = 0
+    stats: dict[str, int] = {"water_culled": 0}
+    skip_underwater = not args.allow_underwater
     t_gen = time.time()
     open_files: dict[int, object] = {}
 
@@ -804,7 +825,17 @@ def main() -> int:
                     ldata = fh.read(ref.size)
                     pk = lo.plugins[ref.plugin_idx][0].lower()
                     land = decode_land_record(ldata, ref.compressed, pk, lo, ref.cell_x, ref.cell_y, ref.water_height)
-                    gid = generate_cell_gid(land, gras_map, ltex_map, args.min_grass_size, max_types, args.density_mult)
+                    gid = generate_cell_gid(
+                        land,
+                        gras_map,
+                        ltex_map,
+                        args.min_grass_size,
+                        max_types,
+                        args.density_mult,
+                        water_margin=args.water_margin,
+                        skip_underwater=skip_underwater,
+                        stats=stats,
+                    )
                     if gid:
                         out_file.write_bytes(gid)
                         written += 1
@@ -829,7 +860,11 @@ def main() -> int:
                 pass
 
     elapsed = time.time() - t0
-    print(f"[DONE] season={season_name} | written={written:,} empty={empty:,} skipped={skipped:,} | total_time={elapsed:.1f}s -> {out_dir}", flush=True)
+    print(
+        f"[DONE] season={season_name} | written={written:,} empty={empty:,} skipped={skipped:,} "
+        f"water_culled={stats['water_culled']:,} | total_time={elapsed:.1f}s -> {out_dir}",
+        flush=True,
+    )
     write_progress(prog_path, "done", season_name, "", done, total_cells, written)
     return 0
 

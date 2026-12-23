@@ -154,13 +154,33 @@ namespace SGC
 		std::filesystem::file_time_type lastIniWrite_{};
 		std::filesystem::file_time_type lastMcmWrite_{};
 
-		void ApplyRuntimeOverlay(const std::filesystem::path& a_file)
+		void ApplyRuntimeOverlay(const std::filesystem::path& a_file, bool a_mcmPrefixed = false)
 		{
 			std::error_code ec;
 			if (!std::filesystem::exists(a_file, ec)) {
 				return;
 			}
 			const std::wstring path = a_file.wstring();
+			if (a_mcmPrefixed) {
+				distantEnabled = ReadBool(L"DistantGrass", L"bEnabled", distantEnabled, path);
+				distantRenderEnabled = ReadBool(L"DistantGrass", L"bRenderEnabled", distantRenderEnabled, path);
+				distantNearFadeStart = static_cast<float>(ReadDouble(L"DistantGrass", L"iNearFadeStart", distantNearFadeStart, path));
+				distantNearFadeEnd = static_cast<float>(ReadDouble(L"DistantGrass", L"iNearFadeEnd", distantNearFadeEnd, path));
+				distantFadeStart = static_cast<float>(ReadDouble(L"DistantGrass", L"iFadeStart", distantFadeStart, path));
+				distantMaxDist = static_cast<float>(ReadDouble(L"DistantGrass", L"iMaxDistance", distantMaxDist, path));
+				distantMaxInstances = static_cast<std::size_t>(ReadUInt(L"DistantGrass", L"iMaxInstances", static_cast<std::uint32_t>(distantMaxInstances), path));
+				distantDebugBands = ReadInt(L"DistantGrass", L"iDebugBands", distantDebugBands, path);
+				workshopExclusion = ReadBool(L"DistantGrass", L"bWorkshopExclusion", workshopExclusion, path);
+				workshopClearMargin = static_cast<float>(ReadDouble(L"DistantGrass", L"fWorkshopClearMargin", workshopClearMargin, path));
+				logRewrites = ReadBool(L"Seasons", L"bLogRewrites", logRewrites, path);
+				const bool forceOn = ReadBool(L"Seasons", L"bForceSeasonEnabled", forceSeason >= 0, path);
+				if (forceOn) {
+					forceSeason = ReadInt(L"Seasons", L"iForceSeason", forceSeason >= 0 ? forceSeason : 3, path);
+				} else {
+					forceSeason = -1;
+				}
+				return;
+			}
 			distantEnabled = ReadBool(L"DistantGrass", L"Enabled", distantEnabled, path);
 			distantRenderEnabled = ReadBool(L"DistantGrass", L"RenderEnabled", distantRenderEnabled, path);
 			distantInnerRadius = ReadInt(L"DistantGrass", L"InnerRadius", distantInnerRadius, path);
@@ -208,8 +228,8 @@ namespace SGC
 			if (!changed) {
 				return false;
 			}
-			ApplyRuntimeOverlay(iniPath);
-			ApplyRuntimeOverlay(mcmPath);
+			ApplyRuntimeOverlay(iniPath, false);
+			ApplyRuntimeOverlay(mcmPath, true);
 			return true;
 		}
 
@@ -244,11 +264,11 @@ namespace SGC
 				maxMemoryGB = ReadDouble(L"Precache", L"MaxMemoryGB", 18.0, path);
 				maxStopsPerSession = ReadUInt(L"Precache", L"MaxStopsPerSession", 40, path);
 
-				ApplyRuntimeOverlay(GetIniPath());
+				ApplyRuntimeOverlay(GetIniPath(), false);
 			}
 			if (std::filesystem::exists(GetMcmSettingsPath(), ec)) {
 				lastMcmWrite_ = std::filesystem::last_write_time(GetMcmSettingsPath(), ec);
-				ApplyRuntimeOverlay(GetMcmSettingsPath());
+				ApplyRuntimeOverlay(GetMcmSettingsPath(), true);
 			}
 
 			// NGIO-style marker file overrides Enabled=0 when launched from MO2 plugin

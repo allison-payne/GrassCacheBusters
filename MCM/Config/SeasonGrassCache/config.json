@@ -9,7 +9,7 @@
       "type": "section"
     },
     {
-      "id": "Enabled:DistantGrass",
+      "id": "bEnabled:DistantGrass",
       "text": "Enable Outer-Ring Streamer",
       "type": "switcher",
       "help": "Streams cached .gid grass cells beyond Fallout 4's native near-field grass radius.",
@@ -18,7 +18,7 @@
       }
     },
     {
-      "id": "RenderEnabled:DistantGrass",
+      "id": "bRenderEnabled:DistantGrass",
       "text": "Enable D3D11 Distant Grass LOD",
       "type": "switcher",
       "help": "Draws distant grass directly in the pre-forward HDR pass with native hair, water, fog, and upscaler compositing.",
@@ -27,31 +27,31 @@
       }
     },
     {
-      "id": "NearFadeStart:DistantGrass",
+      "id": "iNearFadeStart:DistantGrass",
       "text": "Near Fade Start",
       "type": "slider",
-      "help": "Distance (world units) where distant grass begins fading in behind near-field grass.",
+      "help": "Distance (world units) where distant grass begins fading in behind near-field grass. Set 0 for unified mode.",
       "valueOptions": {
-        "min": 1000,
+        "min": 0,
         "max": 8000,
         "step": 250,
         "sourceType": "ModSettingInt"
       }
     },
     {
-      "id": "NearFadeEnd:DistantGrass",
+      "id": "iNearFadeEnd:DistantGrass",
       "text": "Near Fade End",
       "type": "slider",
-      "help": "Distance (world units) where distant grass reaches full opacity.",
+      "help": "Distance (world units) where distant grass reaches full opacity. Set 0 for unified mode.",
       "valueOptions": {
-        "min": 2500,
+        "min": 0,
         "max": 12000,
         "step": 250,
         "sourceType": "ModSettingInt"
       }
     },
     {
-      "id": "FadeStart:DistantGrass",
+      "id": "iFadeStart:DistantGrass",
       "text": "Far Fade Start",
       "type": "slider",
       "help": "Distance (world units) where distant grass begins fading toward the horizon.",
@@ -63,7 +63,7 @@
       }
     },
     {
-      "id": "MaxDistance:DistantGrass",
+      "id": "iMaxDistance:DistantGrass",
       "text": "Max Draw Distance",
       "type": "slider",
       "help": "Maximum draw distance (world units) for distant grass instances.",
@@ -75,7 +75,7 @@
       }
     },
     {
-      "id": "MaxInstances:DistantGrass",
+      "id": "iMaxInstances:DistantGrass",
       "text": "Max Drawn Instances",
       "type": "slider",
       "help": "Cap on total distant grass instances submitted per frame.",
@@ -87,10 +87,10 @@
       }
     },
     {
-      "id": "DebugBands:DistantGrass",
+      "id": "iDebugBands:DistantGrass",
       "text": "Debug Visualization",
       "type": "stepper",
-      "help": "0 = Normal rendering, 1 = RGB distance bands (Red/Green/Blue), 2 = DST[3] depth heatmap.",
+      "help": "Off = normal rendering, Distance Bands = RGB distance zones, Depth Heatmap = DST[3] depth.",
       "valueOptions": {
         "options": ["Off", "Distance Bands (RGB)", "Depth Heatmap"],
         "sourceType": "ModSettingInt"
@@ -101,7 +101,7 @@
       "type": "section"
     },
     {
-      "id": "WorkshopExclusion:DistantGrass",
+      "id": "bWorkshopExclusion:DistantGrass",
       "text": "Enable Workshop Exclusion",
       "type": "switcher",
       "help": "Automatically hides distant grass underneath newly placed/moved workshop objects and restores it when scrapped.",
@@ -110,7 +110,7 @@
       }
     },
     {
-      "id": "WorkshopClearMargin:DistantGrass",
+      "id": "fWorkshopClearMargin:DistantGrass",
       "text": "Clearance Margin",
       "type": "slider",
       "help": "Extra padding (world units) around placed workshop objects.",
@@ -126,7 +126,7 @@
       "type": "section"
     },
     {
-      "id": "ForceSeasonEnabled:Seasons",
+      "id": "bForceSeasonEnabled:Seasons",
       "text": "Override Active Season",
       "type": "switcher",
       "help": "When off, follows Seasons Change global automatically. When on, forces the season selected below.",
@@ -135,7 +135,7 @@
       }
     },
     {
-      "id": "ForceSeason:Seasons",
+      "id": "iForceSeason:Seasons",
       "text": "Forced Season",
       "type": "stepper",
       "help": "Active season when Override Active Season is enabled.",
@@ -145,7 +145,7 @@
       }
     },
     {
-      "id": "LogRewrites:Seasons",
+      "id": "bLogRewrites:Seasons",
       "text": "Log Path Rewrites",
       "type": "switcher",
       "help": "Logs .gid path redirections and misses to SeasonGrassCache.log (for troubleshooting).",

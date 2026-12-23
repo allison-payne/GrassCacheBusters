@@ -806,11 +806,18 @@ float4 PSMain(PSIn input) : SV_TARGET
 			}
 
 			ctx->OMSetRenderTargets(1, &backRTV, depthDSV);
+			// Preserve the engine's exact active viewport on hardware-depth passes!
+			// Fallout 4 uses MinDepth=0.01 (reserving 0..0.01 for 1st-person arms) and DRS/FSR
+			// can dynamically shrink the viewport (e.g. 1706x960 inside a 2560x1440 texture).
 			D3D11_VIEWPORT vp{};
-			vp.Width = targetW;
-			vp.Height = targetH;
-			vp.MinDepth = 0.0f;
-			vp.MaxDepth = 1.0f;
+			if (a_hardwareDepth && guard.numViewports > 0 && guard.viewports[0].Width > 0.0f && guard.viewports[0].Height > 0.0f) {
+				vp = guard.viewports[0];
+			} else {
+				vp.Width = targetW;
+				vp.Height = targetH;
+				vp.MinDepth = 0.0f;
+				vp.MaxDepth = 1.0f;
+			}
 			ctx->RSSetViewports(1, &vp);
 			ctx->RSSetState(rasterState_.Get());
 			ctx->OMSetDepthStencilState(depthState_.Get(), 0);
@@ -856,8 +863,14 @@ float4 PSMain(PSIn input) : SV_TARGET
 			}
 
 			const auto now = std::chrono::steady_clock::now();
-			if (now - lastLog_ >= std::chrono::seconds(10)) {
+			if (now - lastLog_ >= std::chrono::seconds(2)) {
 				lastLog_ = now;
+				auto* pcamDbg = RE::PlayerCamera::GetSingleton();
+				RE::NiCamera* pcamNi = (pcamDbg && pcamDbg->cameraRoot) ? FindNiCamera(pcamDbg->cameraRoot.get()) : nullptr;
+				const auto& r = niCam->world.rotate;
+				const auto& vf = niCam->viewFrustum;
+				const auto& vp0 = guard.viewports[0];
+				const auto& w2c = niCam->worldToCam;
 				// Project first instance through cb.viewProj to verify NDC/clip polarity
 				const auto& s0 = gpuInstances_[0];
 				const float px = s0.row0[3], py = s0.row1[3], pz = s0.row2[3];
@@ -866,11 +879,21 @@ float4 PSMain(PSIn input) : SV_TARGET
 				const float cz = cb.viewProj[8] * px + cb.viewProj[9] * py + cb.viewProj[10] * pz + cb.viewProj[11];
 				const float cw = cb.viewProj[12] * px + cb.viewProj[13] * py + cb.viewProj[14] * pz + cb.viewProj[15];
 				const float invW = (std::abs(cw) > 1e-5f) ? (1.0f / cw) : 0.0f;
-				REX::INFO("SGC [Renderer]: Stage1B drew {} inst ({}/{} realNIF, depthSRV={}, wsCulled={}) at ({:.0f},{:.0f},{:.0f}) | sample0=({:.0f},{:.0f},{:.0f}) clipW={:.1f} ndc=({:.2f},{:.2f},{:.4f}) n={:.1f} f={:.0f}"sv,
+				REX::INFO("SGC [Renderer]: Stage1B drew {} inst ({}/{} realNIF, depthSRV={}, wsCulled={}) at ({:.0f},{:.0f},{:.0f}) | sample0=({:.0f},{:.0f},{:.0f}) clipW={:.1f} ndc=({:.2f},{:.2f},{:.4f})"sv,
 					gpuInstances_.size(), realMeshBatches, ranges.size(), depthSRV != nullptr,
 					DistantGrass::RingManager::GetSingleton().GetLastWorkshopCulled(),
-					eye.x, eye.y, eye.z, px, py, pz, cw, cx * invW, cy * invW, cz * invW,
-					niCam->viewFrustum.near, niCam->viewFrustum.far);
+					eye.x, eye.y, eye.z, px, py, pz, cw, cx * invW, cy * invW, cz * invW);
+				REX::INFO("SGC [CamDiag]: sameCam={} numVP={} vp=({:.0f},{:.0f},{:.0f}x{:.0f},z={:.2f}..{:.2f}) target=({:.0f}x{:.0f}) port=({:.3f},{:.3f},{:.3f},{:.3f}) frust=(L{:.3f},R{:.3f},T{:.3f},B{:.3f},n={:.2f},f={:.0f},o={})"sv,
+					(niCam == pcamNi), guard.numViewports,
+					vp0.TopLeftX, vp0.TopLeftY, vp0.Width, vp0.Height, vp0.MinDepth, vp0.MaxDepth,
+					targetW, targetH,
+					niCam->port.left, niCam->port.right, niCam->port.top, niCam->port.bottom,
+					vf.left, vf.right, vf.top, vf.bottom, vf.near, vf.far, vf.ortho);
+				REX::INFO("SGC [CamDiag]: fwd=({:.3f},{:.3f},{:.3f}) up=({:.3f},{:.3f},{:.3f}) | w2c[1]=({:.4f},{:.4f},{:.4f},{:.1f}) w2c[3]=({:.4f},{:.4f},{:.4f},{:.1f})"sv,
+					r.entry[0].pt[1], r.entry[1].pt[1], r.entry[2].pt[1],
+					r.entry[0].pt[2], r.entry[1].pt[2], r.entry[2].pt[2],
+					w2c[1][0], w2c[1][1], w2c[1][2], w2c[1][3],
+					w2c[3][0], w2c[3][1], w2c[3][2], w2c[3][3]);
 			}
 		}
 

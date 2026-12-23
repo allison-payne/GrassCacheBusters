@@ -2,6 +2,7 @@
 
 #include "Config.h"
 #include "SeasonRouter.h"
+#include "WorkshopExclusion.h"
 
 #include <algorithm>
 #include <atomic>
@@ -318,6 +319,8 @@ namespace SGC::DistantGrass
 			const float maxDistSq = a_maxDist * a_maxDist;
 
 			std::unordered_map<std::string, std::size_t> batchIdx;
+			std::vector<WorkshopExclusion::ExclusionBox> workshopBoxes;
+			WorkshopExclusion::Manager::GetSingleton().Snapshot(workshopBoxes);
 			std::lock_guard lock(mutex_);
 
 			for (const auto& [_key, gidCell] : cells_) {
@@ -354,6 +357,18 @@ namespace SGC::DistantGrass
 							const float fade = farFade * nearFade;
 							if (fade <= 0.01f) {
 								continue;
+							}
+							if (!workshopBoxes.empty()) {
+								bool blocked = false;
+								for (const auto& wb : workshopBoxes) {
+									if (wb.Contains(inst.wx, inst.wy, inst.wz)) {
+										blocked = true;
+										break;
+									}
+								}
+								if (blocked) {
+									continue;
+								}
 							}
 							DrawInstance di;
 							di.mat3x4[0] = inst.rot[0] * inst.scale;

@@ -56,6 +56,8 @@ namespace SGC
 		std::size_t distantMaxInstances = 250000;
 		int         distantDepthTargetIdx = 0;
 		int         distantDebugBands = 0;  // 0=off, 1=RGB distance bands, 2=DST depth heatmap
+		bool        workshopExclusion = true;
+		float       workshopClearMargin = 12.0f;
 
 		static std::filesystem::path GetIniPath()
 		{
@@ -185,6 +187,8 @@ namespace SGC
 				distantMaxInstances = static_cast<std::size_t>(ReadUInt(L"DistantGrass", L"MaxInstances", 250000, path));
 				distantDepthTargetIdx = ReadInt(L"DistantGrass", L"DepthTargetIndex", 0, path);
 				distantDebugBands = ReadInt(L"DistantGrass", L"DebugBands", 0, path);
+				workshopExclusion = ReadBool(L"DistantGrass", L"WorkshopExclusion", true, path);
+				workshopClearMargin = static_cast<float>(ReadDouble(L"DistantGrass", L"WorkshopClearMargin", 12.0, path));
 			}
 
 			// NGIO-style marker file overrides Enabled=0 when launched from MO2 plugin

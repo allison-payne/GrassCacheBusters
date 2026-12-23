@@ -3,6 +3,7 @@
 #include "DistantRenderer.h"
 #include "PrecacheEngine.h"
 #include "SeasonRouter.h"
+#include "WorkshopExclusion.h"
 
 #include <mutex>
 
@@ -93,6 +94,7 @@ namespace
 			SGC::Precache::OnGameDataReady(g_cfg);
 			SGC::DistantGrass::RingManager::GetSingleton().Start(&g_cfg);
 			SGC::DistantRenderer::Renderer::GetSingleton().Install(&g_cfg);
+			SGC::WorkshopExclusion::Manager::GetSingleton().Install(&g_cfg);
 			break;
 		case F4SE::MessagingInterface::kPreLoadGame:
 			RefreshSeasonGlobal(false);

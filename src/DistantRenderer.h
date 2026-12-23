@@ -632,8 +632,18 @@ float4 PSMain(PSIn input) : SV_TARGET
 			const auto now = std::chrono::steady_clock::now();
 			if (now - lastLog_ >= std::chrono::seconds(10)) {
 				lastLog_ = now;
-				REX::INFO("SGC [Renderer]: Stage1A drew {} inst ({} batches, depthDSV={}, depthSRV={}) at ({:.0f},{:.0f},{:.0f})"sv,
-					gpuInstances_.size(), batches_.size(), depthDSV != nullptr, depthSRV != nullptr, eye.x, eye.y, eye.z);
+				// Project first instance through cb.viewProj to verify NDC/clip polarity
+				const auto& s0 = gpuInstances_[0];
+				const float px = s0.row0[3], py = s0.row1[3], pz = s0.row2[3];
+				const float cx = cb.viewProj[0] * px + cb.viewProj[1] * py + cb.viewProj[2] * pz + cb.viewProj[3];
+				const float cy = cb.viewProj[4] * px + cb.viewProj[5] * py + cb.viewProj[6] * pz + cb.viewProj[7];
+				const float cz = cb.viewProj[8] * px + cb.viewProj[9] * py + cb.viewProj[10] * pz + cb.viewProj[11];
+				const float cw = cb.viewProj[12] * px + cb.viewProj[13] * py + cb.viewProj[14] * pz + cb.viewProj[15];
+				const float invW = (std::abs(cw) > 1e-5f) ? (1.0f / cw) : 0.0f;
+				REX::INFO("SGC [Renderer]: Stage1A drew {} inst ({} batches, depthDSV={}, depthSRV={}) at ({:.0f},{:.0f},{:.0f}) | sample0=({:.0f},{:.0f},{:.0f}) clipW={:.1f} ndc=({:.2f},{:.2f},{:.4f}) n={:.1f} f={:.0f}"sv,
+					gpuInstances_.size(), batches_.size(), depthDSV != nullptr, depthSRV != nullptr,
+					eye.x, eye.y, eye.z, px, py, pz, cw, cx * invW, cy * invW, cz * invW,
+					niCam->viewFrustum.near, niCam->viewFrustum.far);
 			}
 		}
 

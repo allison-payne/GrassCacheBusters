@@ -38,12 +38,13 @@ namespace SGC::DistantRenderer
 	using Microsoft::WRL::ComPtr;
 	using Present_t = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 
-	struct alignas(16) FrameCB
+struct alignas(16) FrameCB
 	{
 		float viewProj[16]{};
 		float eyePos[3]{};
 		float time = 0.0f;
 		float tint[4]{ 0.45f, 0.52f, 0.28f, 1.0f };
+		float screenInfo[4]{ 1920.0f, 1080.0f, 0.0f, 0.0f };  // xy = backbuffer w,h; z = useDepthSRV (1/0)
 	};
 
 	struct TuftVertex
@@ -67,7 +68,11 @@ cbuffer FrameCB : register(b0)
     float3 gEyePos;
     float  gTime;
     float4 gTint;
+    float4 gScreenInfo; // xy = backbuffer w,h, z = useDepthSRV
 };
+
+Texture2D<float> gSceneDepth : register(t0);
+SamplerState     gDepthSamp  : register(s0);
 
 struct VSIn
 {
@@ -115,6 +120,14 @@ float4 PSMain(PSIn input) : SV_TARGET
     if (mask < 0.08)
         discard;
 
+    if (gScreenInfo.z > 0.5)
+    {
+        float2 uv = input.pos.xy / max(gScreenInfo.xy, float2(1.0, 1.0));
+        float sceneDepth = gSceneDepth.SampleLevel(gDepthSamp, uv, 0);
+        if (input.pos.z > sceneDepth + 0.00015)
+            discard;
+    }
+
     float shade = lerp(0.55, 1.18, input.uv.y);
     float3 col = gTint.rgb * shade;
     return float4(col, mask * 0.85);
@@ -140,6 +153,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 		ID3D11PixelShader* ps = nullptr;
 		ID3D11Buffer* vsCB = nullptr;
 		ID3D11Buffer* psCB = nullptr;
+		ID3D11ShaderResourceView* psSRV = nullptr;
+		ID3D11SamplerState* psSamp = nullptr;
 		ID3D11Buffer* vb[2]{};
 		UINT vbStrides[2]{};
 		UINT vbOffsets[2]{};
@@ -161,6 +176,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ctx->PSGetShader(&ps, nullptr, nullptr);
 			ctx->VSGetConstantBuffers(0, 1, &vsCB);
 			ctx->PSGetConstantBuffers(0, 1, &psCB);
+			ctx->PSGetShaderResources(0, 1, &psSRV);
+			ctx->PSGetSamplers(0, 1, &psSamp);
 			ctx->IAGetVertexBuffers(0, 2, vb, vbStrides, vbOffsets);
 			ctx->IAGetIndexBuffer(&ib, &ibFmt, &ibOffset);
 		}
@@ -179,6 +196,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ctx->PSSetShader(ps, nullptr, 0);
 			ctx->VSSetConstantBuffers(0, 1, &vsCB);
 			ctx->PSSetConstantBuffers(0, 1, &psCB);
+			ctx->PSSetShaderResources(0, 1, &psSRV);
+			ctx->PSSetSamplers(0, 1, &psSamp);
 			ctx->IASetVertexBuffers(0, 2, vb, vbStrides, vbOffsets);
 			ctx->IASetIndexBuffer(ib, ibFmt, ibOffset);
 
@@ -192,6 +211,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 			if (ps) ps->Release();
 			if (vsCB) vsCB->Release();
 			if (psCB) psCB->Release();
+			if (psSRV) psSRV->Release();
+			if (psSamp) psSamp->Release();
 			for (auto* p : vb) if (p) p->Release();
 			if (ib) ib->Release();
 		}
@@ -344,6 +365,15 @@ float4 PSMain(PSIn input) : SV_TARGET
 			bld.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
 			bld.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
 			if (FAILED(a_dev->CreateBlendState(&bld, &blendState_))) return false;
+
+			D3D11_SAMPLER_DESC sd{};
+			sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+			sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+			sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+			sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+			sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+			sd.MaxLOD = D3D11_FLOAT32_MAX;
+			if (FAILED(a_dev->CreateSamplerState(&sd, &depthSampler_))) return false;
 
 			startTime_ = std::chrono::steady_clock::now();
 			resourcesReady_ = true;
@@ -501,12 +531,14 @@ float4 PSMain(PSIn input) : SV_TARGET
 			if (!backRTV) {
 				return;
 			}
+			ID3D11ShaderResourceView* depthSRV = nullptr;
 			ID3D11DepthStencilView* depthDSV = nullptr;
 			if (!depthProbed_) {
 				depthProbed_ = true;
 				const int sw = rd->renderWindow[0].windowWidth;
 				const int sh = rd->renderWindow[0].windowHeight;
 				int bestIdx = -1;
+				UINT bestArea = 0;
 				for (int i = 0; i < 13; ++i) {
 					const auto& dt = rd->depthStencilTargets[i];
 					if (!dt.texture) {
@@ -515,23 +547,32 @@ float4 PSMain(PSIn input) : SV_TARGET
 					D3D11_TEXTURE2D_DESC td{};
 					dt.texture->GetDesc(&td);
 					const bool hasRO = dt.dsViewReadOnlyDepth[0] != nullptr;
-					const bool hasRW = dt.dsView[0] != nullptr;
-					REX::INFO("SGC [Renderer]: DST[{}] {}x{} fmt={} hasRO={} hasRW={}"sv,
-						i, td.Width, td.Height, static_cast<int>(td.Format), hasRO, hasRW);
-					if (bestIdx < 0 && hasRO && static_cast<int>(td.Width) == sw && static_cast<int>(td.Height) == sh) {
+					const bool hasSRV = dt.srViewDepth != nullptr;
+					REX::INFO("SGC [Renderer]: DST[{}] {}x{} fmt={} hasRO={} hasSRV={}"sv,
+						i, td.Width, td.Height, static_cast<int>(td.Format), hasRO, hasSRV);
+					// Prefer largest R24G8_TYPELESS (44) target with srViewDepth (works at native & upscaled res)
+					const UINT area = td.Width * td.Height;
+					if (hasSRV && td.Format == DXGI_FORMAT_R24G8_TYPELESS && area > bestArea) {
+						bestArea = area;
 						bestIdx = i;
+						depthSameRes_ = (static_cast<int>(td.Width) == sw && static_cast<int>(td.Height) == sh);
 					}
 				}
 				if (bestIdx >= 0) {
 					resolvedDepthIdx_ = bestIdx;
-					REX::INFO("SGC [Renderer]: auto-selected DST[{}] for read-only scene depth ({}x{})"sv, bestIdx, sw, sh);
+					REX::INFO("SGC [Renderer]: auto-selected DST[{}] (sameRes={}, win={}x{})"sv, bestIdx, depthSameRes_, sw, sh);
 				} else {
-					REX::WARN("SGC [Renderer]: no matching read-only DST found for {}x{}"sv, sw, sh);
+					REX::WARN("SGC [Renderer]: no R24G8_TYPELESS depth SRV found for {}x{}"sv, sw, sh);
 				}
 			}
 			const int dIdx = (resolvedDepthIdx_ >= 0) ? resolvedDepthIdx_ : cfg_->distantDepthTargetIdx;
 			if (dIdx >= 0 && dIdx < 13) {
-				depthDSV = rd->depthStencilTargets[dIdx].dsViewReadOnlyDepth[0];
+				const auto& dt = rd->depthStencilTargets[dIdx];
+				if (depthSameRes_ && dt.dsViewReadOnlyDepth[0]) {
+					depthDSV = dt.dsViewReadOnlyDepth[0];
+				} else if (dt.srViewDepth) {
+					depthSRV = dt.srViewDepth;
+				}
 			}
 
 			D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -547,6 +588,9 @@ float4 PSMain(PSIn input) : SV_TARGET
 			cb.eyePos[0] = eye.x; cb.eyePos[1] = eye.y; cb.eyePos[2] = eye.z;
 			cb.time = std::chrono::duration<float>(std::chrono::steady_clock::now() - startTime_).count();
 			SetSeasonTint(cb);
+			cb.screenInfo[0] = static_cast<float>(rd->renderWindow[0].windowWidth);
+			cb.screenInfo[1] = static_cast<float>(rd->renderWindow[0].windowHeight);
+			cb.screenInfo[2] = depthSRV ? 1.0f : 0.0f;
 
 			if (SUCCEEDED(ctx->Map(frameCB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
 				std::memcpy(mapped.pData, &cb, sizeof(cb));
@@ -573,6 +617,10 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ID3D11Buffer* cbs[1]{ frameCB_.Get() };
 			ctx->VSSetConstantBuffers(0, 1, cbs);
 			ctx->PSSetConstantBuffers(0, 1, cbs);
+			ID3D11ShaderResourceView* srvs[1]{ depthSRV };
+			ID3D11SamplerState* samps[1]{ depthSampler_.Get() };
+			ctx->PSSetShaderResources(0, 1, srvs);
+			ctx->PSSetSamplers(0, 1, samps);
 			ID3D11Buffer* vbs[2]{ tuftVB_.Get(), instanceVB_.Get() };
 			UINT strides[2]{ sizeof(TuftVertex), sizeof(GpuInstance) };
 			UINT offsets[2]{ 0, 0 };
@@ -584,8 +632,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 			const auto now = std::chrono::steady_clock::now();
 			if (now - lastLog_ >= std::chrono::seconds(10)) {
 				lastLog_ = now;
-				REX::INFO("SGC [Renderer]: Stage1A drew {} inst ({} batches, depthDSV={}) at ({:.0f},{:.0f},{:.0f})"sv,
-					gpuInstances_.size(), batches_.size(), depthDSV != nullptr, eye.x, eye.y, eye.z);
+				REX::INFO("SGC [Renderer]: Stage1A drew {} inst ({} batches, depthDSV={}, depthSRV={}) at ({:.0f},{:.0f},{:.0f})"sv,
+					gpuInstances_.size(), batches_.size(), depthDSV != nullptr, depthSRV != nullptr, eye.x, eye.y, eye.z);
 			}
 		}
 
@@ -594,6 +642,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 		std::atomic<bool> hookInstalled_{ false };
 		bool resourcesReady_ = false;
 		bool depthProbed_ = false;
+		bool depthSameRes_ = false;
 		int resolvedDepthIdx_ = -1;
 		UINT tuftIndexCount_ = 0;
 		std::size_t instanceCap_ = 0;
@@ -610,6 +659,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 		ComPtr<ID3D11RasterizerState> rasterState_;
 		ComPtr<ID3D11DepthStencilState> depthState_;
 		ComPtr<ID3D11BlendState> blendState_;
+		ComPtr<ID3D11SamplerState> depthSampler_;
 
 		std::vector<DistantGrass::DrawBatch> batches_;
 		std::vector<GpuInstance> gpuInstances_;

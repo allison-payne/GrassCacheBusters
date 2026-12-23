@@ -2,6 +2,7 @@
 
 #include "Config.h"
 #include "DistantGrass.h"
+#include "GrassMeshCache.h"
 #include "SeasonRouter.h"
 
 #include <RE/Bethesda/BSGraphics.h>
@@ -71,8 +72,10 @@ cbuffer FrameCB : register(b0)
     float4 gScreenInfo; // xy = backbuffer w,h, z = useDepthSRV
 };
 
-Texture2D<float> gSceneDepth : register(t0);
-SamplerState     gDepthSamp  : register(s0);
+Texture2D<float>  gSceneDepth : register(t0);
+Texture2D<float4> gDiffuse    : register(t1);
+SamplerState      gDepthSamp  : register(s0);
+SamplerState      gColorSamp  : register(s1);
 
 struct VSIn
 {
@@ -113,13 +116,6 @@ PSIn VSMain(VSIn input)
 
 float4 PSMain(PSIn input) : SV_TARGET
 {
-    // Tapered blade silhouette alpha mask (Stage 1A stand-in until NIF/DDS textures land in 1B)
-    float halfWidth = lerp(0.46, 0.05, input.uv.y);
-    float d = abs(input.uv.x - 0.5);
-    float mask = step(d, halfWidth) * input.fade;
-    if (mask < 0.08)
-        discard;
-
     if (gScreenInfo.z > 0.5)
     {
         float2 uv = input.pos.xy / max(gScreenInfo.xy, float2(1.0, 1.0));
@@ -127,6 +123,22 @@ float4 PSMain(PSIn input) : SV_TARGET
         if (input.pos.z > sceneDepth + 0.00015)
             discard;
     }
+
+    if (gScreenInfo.w > 0.5)
+    {
+        float4 tex = gDiffuse.Sample(gColorSamp, input.uv);
+        float alpha = tex.a * input.fade;
+        if (alpha < 0.22)
+            discard;
+        return float4(tex.rgb * lerp(0.85, 1.08, gTint.a), alpha);
+    }
+
+    // Fallback tapered blade mask if NIF/DDS didn't load
+    float halfWidth = lerp(0.46, 0.05, input.uv.y);
+    float d = abs(input.uv.x - 0.5);
+    float mask = step(d, halfWidth) * input.fade;
+    if (mask < 0.08)
+        discard;
 
     float shade = lerp(0.55, 1.18, input.uv.y);
     float3 col = gTint.rgb * shade;
@@ -153,8 +165,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 		ID3D11PixelShader* ps = nullptr;
 		ID3D11Buffer* vsCB = nullptr;
 		ID3D11Buffer* psCB = nullptr;
-		ID3D11ShaderResourceView* psSRV = nullptr;
-		ID3D11SamplerState* psSamp = nullptr;
+		ID3D11ShaderResourceView* psSRV[2]{};
+		ID3D11SamplerState* psSamp[2]{};
 		ID3D11Buffer* vb[2]{};
 		UINT vbStrides[2]{};
 		UINT vbOffsets[2]{};
@@ -176,8 +188,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ctx->PSGetShader(&ps, nullptr, nullptr);
 			ctx->VSGetConstantBuffers(0, 1, &vsCB);
 			ctx->PSGetConstantBuffers(0, 1, &psCB);
-			ctx->PSGetShaderResources(0, 1, &psSRV);
-			ctx->PSGetSamplers(0, 1, &psSamp);
+			ctx->PSGetShaderResources(0, 2, psSRV);
+			ctx->PSGetSamplers(0, 2, psSamp);
 			ctx->IAGetVertexBuffers(0, 2, vb, vbStrides, vbOffsets);
 			ctx->IAGetIndexBuffer(&ib, &ibFmt, &ibOffset);
 		}
@@ -196,8 +208,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ctx->PSSetShader(ps, nullptr, 0);
 			ctx->VSSetConstantBuffers(0, 1, &vsCB);
 			ctx->PSSetConstantBuffers(0, 1, &psCB);
-			ctx->PSSetShaderResources(0, 1, &psSRV);
-			ctx->PSSetSamplers(0, 1, &psSamp);
+			ctx->PSSetShaderResources(0, 2, psSRV);
+			ctx->PSSetSamplers(0, 2, psSamp);
 			ctx->IASetVertexBuffers(0, 2, vb, vbStrides, vbOffsets);
 			ctx->IASetIndexBuffer(ib, ibFmt, ibOffset);
 
@@ -211,8 +223,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 			if (ps) ps->Release();
 			if (vsCB) vsCB->Release();
 			if (psCB) psCB->Release();
-			if (psSRV) psSRV->Release();
-			if (psSamp) psSamp->Release();
+			for (auto* p : psSRV) if (p) p->Release();
+			for (auto* p : psSamp) if (p) p->Release();
 			for (auto* p : vb) if (p) p->Release();
 			if (ib) ib->Release();
 		}
@@ -375,6 +387,14 @@ float4 PSMain(PSIn input) : SV_TARGET
 			sd.MaxLOD = D3D11_FLOAT32_MAX;
 			if (FAILED(a_dev->CreateSamplerState(&sd, &depthSampler_))) return false;
 
+			D3D11_SAMPLER_DESC cd{};
+			cd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+			cd.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+			cd.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+			cd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+			cd.MaxLOD = D3D11_FLOAT32_MAX;
+			if (FAILED(a_dev->CreateSamplerState(&cd, &colorSampler_))) return false;
+
 			startTime_ = std::chrono::steady_clock::now();
 			resourcesReady_ = true;
 			REX::INFO("SGC [Renderer]: D3D11 Stage 1A resources compiled & ready"sv);
@@ -476,7 +496,15 @@ float4 PSMain(PSIn input) : SV_TARGET
 			}
 
 			gpuInstances_.clear();
+			struct BatchRange { std::size_t start; std::size_t count; const GrassMeshCache::GpuGrassMesh* mesh; };
+			std::vector<BatchRange> ranges;
+			ranges.reserve(batches_.size());
+
 			for (const auto& b : batches_) {
+				if (gpuInstances_.size() >= cfg_->distantMaxInstances) {
+					break;
+				}
+				const std::size_t start = gpuInstances_.size();
 				for (const auto& di : b.instances) {
 					if (gpuInstances_.size() >= cfg_->distantMaxInstances) {
 						break;
@@ -489,8 +517,9 @@ float4 PSMain(PSIn input) : SV_TARGET
 					gi.meta[1] = di.fade;
 					gpuInstances_.push_back(gi);
 				}
-				if (gpuInstances_.size() >= cfg_->distantMaxInstances) {
-					break;
+				const std::size_t cnt = gpuInstances_.size() - start;
+				if (cnt > 0) {
+					ranges.push_back({ start, cnt, meshCache_.GetOrLoad(rd->device, b.nifPath) });
 				}
 			}
 			if (gpuInstances_.empty() || !EnsureInstanceCapacity(rd->device, gpuInstances_.size())) {
@@ -590,17 +619,37 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ID3D11Buffer* cbs[1]{ frameCB_.Get() };
 			ctx->VSSetConstantBuffers(0, 1, cbs);
 			ctx->PSSetConstantBuffers(0, 1, cbs);
-			ID3D11ShaderResourceView* srvs[1]{ depthSRV };
-			ID3D11SamplerState* samps[1]{ depthSampler_.Get() };
-			ctx->PSSetShaderResources(0, 1, srvs);
-			ctx->PSSetSamplers(0, 1, samps);
-			ID3D11Buffer* vbs[2]{ tuftVB_.Get(), instanceVB_.Get() };
-			UINT strides[2]{ sizeof(TuftVertex), sizeof(GpuInstance) };
-			UINT offsets[2]{ 0, 0 };
-			ctx->IASetVertexBuffers(0, 2, vbs, strides, offsets);
-			ctx->IASetIndexBuffer(tuftIB_.Get(), DXGI_FORMAT_R16_UINT, 0);
+			ID3D11SamplerState* samps[2]{ depthSampler_.Get(), colorSampler_.Get() };
+			ctx->PSSetSamplers(0, 2, samps);
 
-			ctx->DrawIndexedInstanced(tuftIndexCount_, static_cast<UINT>(gpuInstances_.size()), 0, 0, 0);
+			std::size_t realMeshBatches = 0;
+			for (const auto& br : ranges) {
+				const bool useReal = (br.mesh && br.mesh->valid);
+				const bool useTex = (useReal && br.mesh->diffuseSRV != nullptr);
+				if (useReal) {
+					++realMeshBatches;
+				}
+
+				cb.screenInfo[3] = useTex ? 1.0f : 0.0f;
+				if (SUCCEEDED(ctx->Map(frameCB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+					std::memcpy(mapped.pData, &cb, sizeof(cb));
+					ctx->Unmap(frameCB_.Get(), 0);
+				}
+
+				ID3D11ShaderResourceView* srvs[2]{ depthSRV, useTex ? br.mesh->diffuseSRV.Get() : nullptr };
+				ctx->PSSetShaderResources(0, 2, srvs);
+
+				ID3D11Buffer* vbs[2]{ useReal ? br.mesh->vb.Get() : tuftVB_.Get(), instanceVB_.Get() };
+				UINT strides[2]{ sizeof(TuftVertex), sizeof(GpuInstance) };
+				UINT offsets[2]{ 0, 0 };
+				ctx->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+				ctx->IASetIndexBuffer(useReal ? br.mesh->ib.Get() : tuftIB_.Get(), DXGI_FORMAT_R16_UINT, 0);
+
+				ctx->DrawIndexedInstanced(
+					useReal ? br.mesh->indexCount : tuftIndexCount_,
+					static_cast<UINT>(br.count),
+					0, 0, static_cast<UINT>(br.start));
+			}
 
 			const auto now = std::chrono::steady_clock::now();
 			if (now - lastLog_ >= std::chrono::seconds(10)) {
@@ -613,8 +662,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 				const float cz = cb.viewProj[8] * px + cb.viewProj[9] * py + cb.viewProj[10] * pz + cb.viewProj[11];
 				const float cw = cb.viewProj[12] * px + cb.viewProj[13] * py + cb.viewProj[14] * pz + cb.viewProj[15];
 				const float invW = (std::abs(cw) > 1e-5f) ? (1.0f / cw) : 0.0f;
-				REX::INFO("SGC [Renderer]: Stage1A drew {} inst ({} batches, depthDSV={}, depthSRV={}) at ({:.0f},{:.0f},{:.0f}) | sample0=({:.0f},{:.0f},{:.0f}) clipW={:.1f} ndc=({:.2f},{:.2f},{:.4f}) n={:.1f} f={:.0f}"sv,
-					gpuInstances_.size(), batches_.size(), depthDSV != nullptr, depthSRV != nullptr,
+				REX::INFO("SGC [Renderer]: Stage1B drew {} inst ({}/{} realNIF, depthSRV={}) at ({:.0f},{:.0f},{:.0f}) | sample0=({:.0f},{:.0f},{:.0f}) clipW={:.1f} ndc=({:.2f},{:.2f},{:.4f}) n={:.1f} f={:.0f}"sv,
+					gpuInstances_.size(), realMeshBatches, ranges.size(), depthSRV != nullptr,
 					eye.x, eye.y, eye.z, px, py, pz, cw, cx * invW, cy * invW, cz * invW,
 					niCam->viewFrustum.near, niCam->viewFrustum.far);
 			}
@@ -643,6 +692,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 		ComPtr<ID3D11DepthStencilState> depthState_;
 		ComPtr<ID3D11BlendState> blendState_;
 		ComPtr<ID3D11SamplerState> depthSampler_;
+		ComPtr<ID3D11SamplerState> colorSampler_;
+		GrassMeshCache::Cache meshCache_;
 
 		std::vector<DistantGrass::DrawBatch> batches_;
 		std::vector<GpuInstance> gpuInstances_;

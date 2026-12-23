@@ -46,11 +46,13 @@ namespace SGC
 		// [DistantGrass]
 		bool        distantEnabled = true;
 		bool        distantRenderEnabled = false;  // v2.0 standalone D3D11 pass (opt-in while testing)
-		int         distantInnerRadius = 2;
+		int         distantInnerRadius = -1;       // -1 = load full 0..outer grid and crossfade by distance (no cell-edge holes!)
 		int         distantOuterRadius = 4;
-		float       distantFadeStart = 8000.0f;
+		float       distantNearFadeStart = 3500.0f;
+		float       distantNearFadeEnd = 6500.0f;
+		float       distantFadeStart = 12000.0f;
 		float       distantMaxDist = 18432.0f;
-		std::size_t distantMaxActiveCells = 64;
+		std::size_t distantMaxActiveCells = 81;
 		std::size_t distantMaxInstances = 250000;
 		int         distantDepthTargetIdx = 0;
 
@@ -172,11 +174,13 @@ namespace SGC
 
 				distantEnabled = ReadBool(L"DistantGrass", L"Enabled", true, path);
 				distantRenderEnabled = ReadBool(L"DistantGrass", L"RenderEnabled", false, path);
-				distantInnerRadius = ReadInt(L"DistantGrass", L"InnerRadius", 2, path);
+				distantInnerRadius = ReadInt(L"DistantGrass", L"InnerRadius", -1, path);
 				distantOuterRadius = ReadInt(L"DistantGrass", L"OuterRadius", 4, path);
-				distantFadeStart = static_cast<float>(ReadDouble(L"DistantGrass", L"FadeStart", 8000.0, path));
+				distantNearFadeStart = static_cast<float>(ReadDouble(L"DistantGrass", L"NearFadeStart", 3500.0, path));
+				distantNearFadeEnd = static_cast<float>(ReadDouble(L"DistantGrass", L"NearFadeEnd", 6500.0, path));
+				distantFadeStart = static_cast<float>(ReadDouble(L"DistantGrass", L"FadeStart", 12000.0, path));
 				distantMaxDist = static_cast<float>(ReadDouble(L"DistantGrass", L"MaxDistance", 18432.0, path));
-				distantMaxActiveCells = static_cast<std::size_t>(ReadUInt(L"DistantGrass", L"MaxActiveCells", 64, path));
+				distantMaxActiveCells = static_cast<std::size_t>(ReadUInt(L"DistantGrass", L"MaxActiveCells", 81, path));
 				distantMaxInstances = static_cast<std::size_t>(ReadUInt(L"DistantGrass", L"MaxInstances", 250000, path));
 				distantDepthTargetIdx = ReadInt(L"DistantGrass", L"DepthTargetIndex", 0, path);
 			}

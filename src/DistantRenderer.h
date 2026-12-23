@@ -468,7 +468,9 @@ float4 PSMain(PSIn input) : SV_TARGET
 			}
 
 			const auto eye = niCam->world.translate;
-			DistantGrass::RingManager::GetSingleton().BuildDrawSnapshot(eye, cfg_->distantFadeStart, cfg_->distantMaxDist, batches_);
+			DistantGrass::RingManager::GetSingleton().BuildDrawSnapshot(
+				eye, cfg_->distantFadeStart, cfg_->distantMaxDist, batches_,
+				cfg_->distantNearFadeStart, cfg_->distantNearFadeEnd);
 			if (batches_.empty()) {
 				return;
 			}

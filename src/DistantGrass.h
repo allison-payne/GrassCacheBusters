@@ -123,6 +123,21 @@ namespace SGC::DistantGrass
 		return 1.0f - (t * t * (3.0f - 2.0f * t));
 	}
 
+	inline float ComputeNearFadeFactor(float a_dist, float a_nearStart, float a_nearEnd) noexcept
+	{
+		if (a_nearEnd <= a_nearStart) {
+			return 1.0f;
+		}
+		if (a_dist <= a_nearStart) {
+			return 0.0f;
+		}
+		if (a_dist >= a_nearEnd) {
+			return 1.0f;
+		}
+		const float t = (a_dist - a_nearStart) / (a_nearEnd - a_nearStart);
+		return t * t * (3.0f - 2.0f * t);
+	}
+
 	inline bool ReadBytes(const std::vector<std::uint8_t>& a_buf, std::size_t& a_pos, void* a_dst, std::size_t a_n) noexcept
 	{
 		if (a_pos + a_n > a_buf.size()) {
@@ -290,11 +305,14 @@ namespace SGC::DistantGrass
 		}
 
 		// Builds a distance-culled, per-NIF batched snapshot ready for instanced rendering.
+		// Smoothly crossfades in across [a_nearStart, a_nearEnd] and out across [a_fadeStart, a_maxDist].
 		void BuildDrawSnapshot(
 			const RE::NiPoint3&     a_eyePos,
 			float                   a_fadeStart,
 			float                   a_maxDist,
-			std::vector<DrawBatch>& a_outBatches)
+			std::vector<DrawBatch>& a_outBatches,
+			float                   a_nearStart = 0.0f,
+			float                   a_nearEnd = 0.0f)
 		{
 			a_outBatches.clear();
 			const float maxDistSq = a_maxDist * a_maxDist;
@@ -330,7 +348,10 @@ namespace SGC::DistantGrass
 							if (dSq > maxDistSq) {
 								continue;
 							}
-							const float fade = ComputeFadeFactor(std::sqrt(dSq), a_fadeStart, a_maxDist);
+							const float dist = std::sqrt(dSq);
+							const float farFade = ComputeFadeFactor(dist, a_fadeStart, a_maxDist);
+							const float nearFade = ComputeNearFadeFactor(dist, a_nearStart, a_nearEnd);
+							const float fade = farFade * nearFade;
 							if (fade <= 0.01f) {
 								continue;
 							}
@@ -404,8 +425,8 @@ namespace SGC::DistantGrass
 				return;
 			}
 
-			const int inner = std::max(0, g_cfg_->distantInnerRadius);
-			const int outer = std::max(inner + 1, g_cfg_->distantOuterRadius);
+			const int inner = g_cfg_->distantInnerRadius;  // -1 = no cell cutout (use smooth near-fade instead)
+			const int outer = std::max(std::max(0, inner) + 1, g_cfg_->distantOuterRadius);
 			const std::string world(wsEdid);
 
 			std::size_t loaded = 0;
@@ -478,7 +499,7 @@ namespace SGC::DistantGrass
 
 			if (loaded > 0 || evicted > 0) {
 				std::vector<DrawBatch> preview;
-				BuildDrawSnapshot(pos, g_cfg_->distantFadeStart, g_cfg_->distantMaxDist, preview);
+				BuildDrawSnapshot(pos, g_cfg_->distantFadeStart, g_cfg_->distantMaxDist, preview, g_cfg_->distantNearFadeStart, g_cfg_->distantNearFadeEnd);
 				std::size_t visInst = 0;
 				for (const auto& b : preview) {
 					visInst += b.instances.size();

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Ba2TextureReader.h"
+
 #include <RE/Bethesda/BSResourceNiBinaryStream.h>
 
 #include <algorithm>
@@ -514,9 +516,12 @@ namespace SGC::GrassMeshCache
 				}
 				std::vector<std::uint8_t> ddsBytes;
 				const bool readOk = ReadVfsFile(texPath, ddsBytes);
-				const bool texOk = readOk && CreateTextureFromDDS(a_dev, ddsBytes, mesh.diffuseSRV);
+				bool texOk = readOk && CreateTextureFromDDS(a_dev, ddsBytes, mesh.diffuseSRV);
 				if (!texOk) {
-					REX::WARN("SGC [MeshCache]: tex fail '{}' readOk={} bytes={}"sv, texPath, readOk, ddsBytes.size());
+					texOk = ba2Tex_.LoadTextureSRV(a_dev, texPath, mesh.diffuseSRV);
+				}
+				if (!texOk) {
+					REX::WARN("SGC [MeshCache]: tex fail '{}' (VFS readOk={} bytes={}, BA2 miss)"sv, texPath, readOk, ddsBytes.size());
 				}
 			}
 
@@ -533,5 +538,6 @@ namespace SGC::GrassMeshCache
 
 	private:
 		std::unordered_map<std::string, GpuGrassMesh> cache_;
+		Ba2Tex::Index ba2Tex_;
 	};
 }

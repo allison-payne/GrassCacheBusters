@@ -7,6 +7,7 @@
 
 #include <RE/Bethesda/BSGraphics.h>
 #include <RE/Bethesda/TESCamera.h>
+#include <RE/Bethesda/UI.h>
 #include <RE/NetImmerse/NiCamera.h>
 #include <RE/NetImmerse/NiNode.h>
 
@@ -45,7 +46,8 @@ struct alignas(16) FrameCB
 		float eyePos[3]{};
 		float time = 0.0f;
 		float tint[4]{ 0.45f, 0.52f, 0.28f, 1.0f };
-		float screenInfo[4]{ 1920.0f, 1080.0f, 0.0f, 0.0f };  // xy = backbuffer w,h; z = useDepthSRV (1/0)
+		float screenInfo[4]{ 1920.0f, 1080.0f, 0.0f, 0.0f };  // xy = backbuffer w,h; z = useDepthSRV (1/0); w = useDiffuseTex
+		float depthInfo[4]{ 1920.0f, 1080.0f, 0.0f, 0.0f };   // xy = depthSRV w,h
 	};
 
 	struct TuftVertex
@@ -69,7 +71,8 @@ cbuffer FrameCB : register(b0)
     float3 gEyePos;
     float  gTime;
     float4 gTint;
-    float4 gScreenInfo; // xy = backbuffer w,h, z = useDepthSRV
+    float4 gScreenInfo; // xy = backbuffer w,h, z = useDepthSRV, w = useDiffuseTex
+    float4 gDepthInfo;  // xy = depthSRV w,h
 };
 
 Texture2D<float>  gSceneDepth : register(t0);
@@ -118,9 +121,11 @@ float4 PSMain(PSIn input) : SV_TARGET
 {
     if (gScreenInfo.z > 0.5)
     {
-        float2 uv = input.pos.xy / max(gScreenInfo.xy, float2(1.0, 1.0));
-        float sceneDepth = gSceneDepth.SampleLevel(gDepthSamp, uv, 0);
-        if (input.pos.z > sceneDepth + 0.00015)
+        float2 uv = saturate(input.pos.xy / max(gScreenInfo.xy, float2(1.0, 1.0)));
+        int2 dpx = int2(uv * max(gDepthInfo.xy, float2(1.0, 1.0)));
+        dpx = clamp(dpx, int2(0, 0), max(int2(gDepthInfo.xy) - 1, int2(0, 0)));
+        float sceneDepth = gSceneDepth.Load(int3(dpx, 0));
+        if (input.pos.z > sceneDepth + 0.00010)
             discard;
     }
 
@@ -475,6 +480,17 @@ float4 PSMain(PSIn input) : SV_TARGET
 			if (!rd || !rd->device || !rd->context || !a_sc) {
 				return;
 			}
+			// Never draw over pause, main menu, loading screens, or Pip-Boy
+			if (auto* ui = RE::UI::GetSingleton()) {
+				if (ui->menuMode > 0 ||
+					ui->GetMenuOpen("MainMenu") ||
+					ui->GetMenuOpen("LoadingMenu") ||
+					ui->GetMenuOpen("FaderMenu") ||
+					ui->GetMenuOpen("PauseMenu") ||
+					ui->GetMenuOpen("PipboyMenu")) {
+					return;
+				}
+			}
 			auto* pcam = RE::PlayerCamera::GetSingleton();
 			if (!pcam || !pcam->cameraRoot) {
 				return;
@@ -582,13 +598,20 @@ float4 PSMain(PSIn input) : SV_TARGET
 							bestArea = area;
 							bestIdx = i;
 							bestLive = live;
+							depthW_ = static_cast<float>(td.Width);
+							depthH_ = static_cast<float>(td.Height);
 							depthSameRes_ = (static_cast<int>(td.Width) == sw && static_cast<int>(td.Height) == sh);
 						}
 					}
 				}
 				if (bestIdx >= 0) {
 					resolvedDepthIdx_ = bestIdx;
-					REX::INFO("SGC [Renderer]: auto-selected DST[{}] (live={}, sameRes={}, win={}x{})"sv, bestIdx, bestLive, depthSameRes_, sw, sh);
+					D3D11_SHADER_RESOURCE_VIEW_DESC sdInfo{};
+					if (rd->depthStencilTargets[bestIdx].srViewDepth) {
+						rd->depthStencilTargets[bestIdx].srViewDepth->GetDesc(&sdInfo);
+					}
+					REX::INFO("SGC [Renderer]: auto-selected DST[{}] ({:.0f}x{:.0f}, srvFmt={}, live={}, sameRes={}, win={}x{})"sv,
+						bestIdx, depthW_, depthH_, static_cast<int>(sdInfo.Format), bestLive, depthSameRes_, sw, sh);
 				} else {
 					REX::WARN("SGC [Renderer]: no R24G8_TYPELESS depth SRV found for {}x{}"sv, sw, sh);
 				}
@@ -619,6 +642,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 			cb.screenInfo[0] = static_cast<float>(rd->renderWindow[0].windowWidth);
 			cb.screenInfo[1] = static_cast<float>(rd->renderWindow[0].windowHeight);
 			cb.screenInfo[2] = depthSRV ? 1.0f : 0.0f;
+			cb.depthInfo[0] = depthW_;
+			cb.depthInfo[1] = depthH_;
 
 			if (SUCCEEDED(ctx->Map(frameCB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
 				std::memcpy(mapped.pData, &cb, sizeof(cb));
@@ -702,6 +727,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 		bool depthProbed_ = false;
 		bool depthSameRes_ = false;
 		int resolvedDepthIdx_ = -1;
+		float depthW_ = 1920.0f;
+		float depthH_ = 1080.0f;
 		std::uint32_t frameCounter_ = 0;
 		UINT tuftIndexCount_ = 0;
 		std::size_t instanceCap_ = 0;

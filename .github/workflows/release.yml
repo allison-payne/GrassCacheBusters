@@ -69,8 +69,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$m2/plugins", "$m2/standalone" | Out-Null
           Copy-Item "mo2-plugin/grass_cache_generator.py" "$m2/plugins/"
           Copy-Item "offline_gen.py" "$m2/plugins/"
+          Copy-Item "season_rules.json" "$m2/plugins/"
           Copy-Item "run_standalone.py" "$m2/standalone/"
           Copy-Item "offline_gen.py" "$m2/standalone/"
+          Copy-Item "season_rules.json" "$m2/standalone/"
           Copy-Item "README.md" "$m2/"
           Compress-Archive -Path "$m2/*" -DestinationPath "dist/GrassCacheBusters-Generator-$tag.zip" -Force
 

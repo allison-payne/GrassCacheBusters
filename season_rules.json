@@ -1,0 +1,11 @@
+{
+  "_comment": "Optional per-season GRAS allow/exclude rules (glob patterns matched case-insensitively against GRAS EditorID and model filename). Leave arrays empty for default behavior.",
+  "_example": {
+    "summer": { "exclude": ["DriedGrass*", "*Dead*"], "allow": [] }
+  },
+  "winter": { "exclude": [], "allow": [] },
+  "spring": { "exclude": [], "allow": [] },
+  "summer": { "exclude": [], "allow": [] },
+  "autumn": { "exclude": [], "allow": [] },
+  "flat":   { "exclude": [], "allow": [] }
+}

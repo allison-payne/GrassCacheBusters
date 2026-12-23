@@ -21,6 +21,8 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import datetime
+import fnmatch
 import hashlib
 import json
 import math
@@ -977,6 +979,74 @@ def generate_cell_gid(
     return bytes(out)
 
 
+def apply_season_rules(
+    gras_map: dict[int, GrassRecord],
+    season_key: str,
+    rules_path: Path | None,
+) -> tuple[dict[int, GrassRecord], int]:
+    """Filter GRAS records using optional per-season allow/exclude glob rules."""
+    if rules_path is None or not rules_path.is_file():
+        return gras_map, 0
+    try:
+        raw = json.loads(rules_path.read_text(encoding="utf-8-sig"))
+    except Exception as exc:
+        print(f"[RULES] Warning: failed reading {rules_path}: {exc}", flush=True)
+        return gras_map, 0
+    cfg = raw.get(season_key)
+    if not isinstance(cfg, dict):
+        return gras_map, 0
+    allow = [str(p).lower() for p in cfg.get("allow", []) if p]
+    exclude = [str(p).lower() for p in cfg.get("exclude", []) if p]
+    if not allow and not exclude:
+        return gras_map, 0
+
+    filtered: dict[int, GrassRecord] = {}
+    removed = 0
+    for fid, gr in gras_map.items():
+        edid = (gr.edid or "").lower()
+        stem = Path(gr.model_path or "").stem.lower()
+        name = Path(gr.model_path or "").name.lower()
+        keys = (edid, stem, name)
+        if allow and not any(fnmatch.fnmatch(k, pat) for k in keys for pat in allow):
+            removed += 1
+            continue
+        if exclude and any(fnmatch.fnmatch(k, pat) for k in keys for pat in exclude):
+            removed += 1
+            continue
+        filtered[fid] = gr
+    return filtered, removed
+
+
+def append_benchmark_log(
+    log_path: Path,
+    season_name: str,
+    worlds: list[str],
+    num_plugins: int,
+    total_cells: int,
+    written: int,
+    empty: int,
+    skipped: int,
+    water_culled: int,
+    object_culled: int,
+    density_mult: float,
+    min_grass_size: int,
+    total_s: float,
+) -> None:
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        ts = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+        row = (
+            f"{ts} | season={season_name} | worlds={','.join(worlds)} | plugins={num_plugins} | "
+            f"cells={total_cells} | written={written} | empty={empty} | skipped={skipped} | "
+            f"water_culled={water_culled} | object_culled={object_culled} | "
+            f"density={density_mult:.2f}x | minGrass={min_grass_size} | total_s={total_s:.1f}\n"
+        )
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(row)
+    except Exception:
+        pass
+
+
 def write_progress(path: Path, status: str, season: str, world: str, done: int, total: int, written: int) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1018,6 +1088,8 @@ def main() -> int:
     ap.add_argument("--allow-underwater", action="store_true", help="Include underwater/shoreline grass types (e.g. kelp/river grass)")
     ap.add_argument("--object-margin", type=float, default=8.0, help="Padding around static object exclusion boxes (default 8.0)")
     ap.add_argument("--no-object-exclude", action="store_true", help="Disable static object exclusion (No Grass In Objects)")
+    ap.add_argument("--season-rules", default="", help="Optional path to season_rules.json (auto-loads next to script if present)")
+    ap.add_argument("--benchmark-log", default="", help="Optional path to persistent GrassCacheBusters-Benchmark.log")
     ap.add_argument("--cell", nargs=2, type=int, metavar=("X", "Y"), help="Optional single-cell mode")
     ap.add_argument("--skip-existing", action="store_true")
     args = ap.parse_args()
@@ -1040,6 +1112,10 @@ def main() -> int:
     print(f"[LO] Loaded {len(lo.plugins)} plugins | season={season_name} (maxGrassTypes={max_types}, minGrassSize={args.min_grass_size}, densityMult={args.density_mult:.2f}x)", flush=True)
 
     gras_map, ltex_map = load_gras_and_ltex(lo)
+    rules_path = Path(args.season_rules) if args.season_rules else (Path(__file__).resolve().parent / "season_rules.json")
+    gras_map, rules_removed = apply_season_rules(gras_map, season_key, rules_path)
+    if rules_removed > 0:
+        print(f"[RULES] season={season_name} | filtered={rules_removed} GRAS types via {rules_path.name}", flush=True)
     print(f"[RECORDS] GRAS={len(gras_map)} | LTEX={len(ltex_map)}", flush=True)
 
     cell_filter = tuple(args.cell) if args.cell else None
@@ -1124,6 +1200,22 @@ def main() -> int:
         f"[DONE] season={season_name} | written={written:,} empty={empty:,} skipped={skipped:,} "
         f"water_culled={stats['water_culled']:,} object_culled={stats['object_culled']:,} | total_time={elapsed:.1f}s -> {out_dir}",
         flush=True,
+    )
+    bench_path = Path(args.benchmark_log) if args.benchmark_log else (prog_path.parent / "GrassCacheBusters-Benchmark.log")
+    append_benchmark_log(
+        bench_path,
+        season_name=season_name,
+        worlds=worlds,
+        num_plugins=len(lo.plugins),
+        total_cells=total_cells,
+        written=written,
+        empty=empty,
+        skipped=skipped,
+        water_culled=stats["water_culled"],
+        object_culled=stats["object_culled"],
+        density_mult=args.density_mult,
+        min_grass_size=args.min_grass_size,
+        total_s=elapsed,
     )
     write_progress(prog_path, "done", season_name, "", done, total_cells, written)
     return 0

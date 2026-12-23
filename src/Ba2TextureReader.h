@@ -208,16 +208,19 @@ namespace SGC::Ba2Tex
 			for (std::uint32_t i = 0; i < numFiles; ++i) {
 				std::uint8_t ebuf[24]{};
 				if (!fh.read(reinterpret_cast<char*>(ebuf), 24)) return false;
-				const std::uint8_t numChunks = ebuf[9];
+				// DX10 entry (24B): nameHash(0..3), ext(4..7), dirHash(8..11), unk0c(12),
+				//   numChunks(13), chunkHdrSize(14..15), height(16..17), width(18..19),
+				//   numMips(20), dxgiFormat(21), isCubemap(22), tileMode(23)
+				const std::uint8_t numChunks = ebuf[13];
 				std::uint16_t height = 0, width = 0;
-				std::memcpy(&height, ebuf + 12, 2);
-				std::memcpy(&width, ebuf + 14, 2);
+				std::memcpy(&height, ebuf + 16, 2);
+				std::memcpy(&width, ebuf + 18, 2);
 				auto& te = list[i];
 				te.archivePath = a_path;
 				te.height = height;
 				te.width = width;
-				te.numMips = ebuf[16];
-				te.dxgiFormat = ebuf[17];
+				te.numMips = ebuf[20];
+				te.dxgiFormat = ebuf[21];
 				te.chunks.resize(numChunks);
 				for (std::uint8_t ci = 0; ci < numChunks; ++ci) {
 					std::uint8_t cbuf[24]{};

@@ -421,40 +421,11 @@ float4 PSMain(PSIn input) : SV_TARGET
 
 		static void BuildViewProj(const RE::NiCamera* a_cam, float a_out[16]) noexcept
 		{
-			const auto& f = a_cam->viewFrustum;
-			const float l = f.left, r = f.right, b = f.bottom, t = f.top;
-			const float n = f.near, fa = f.far;
-			const float rl = r - l, tb = t - b, fn = fa - n;
-			if (std::abs(rl) < 1e-5f || std::abs(tb) < 1e-5f || std::abs(fn) < 1e-5f) {
-				std::memset(a_out, 0, sizeof(float) * 16);
-				return;
-			}
-			float proj[4][4]{};
-			if (f.ortho) {
-				proj[0][0] = 2.0f / rl;
-				proj[1][1] = 2.0f / tb;
-				proj[2][2] = 1.0f / fn;
-				proj[0][3] = -(r + l) / rl;
-				proj[1][3] = -(t + b) / tb;
-				proj[2][3] = -n / fn;
-				proj[3][3] = 1.0f;
-			} else {
-				proj[0][0] = (2.0f * n) / rl;
-				proj[1][1] = (2.0f * n) / tb;
-				proj[0][2] = (r + l) / rl;
-				proj[1][2] = (t + b) / tb;
-				proj[2][2] = fa / fn;
-				proj[2][3] = -(fa * n) / fn;
-				proj[3][2] = 1.0f;
-			}
+			// Creation Engine's NiCamera::worldToCam already holds the combined view-projection matrix.
 			const auto& w2c = a_cam->worldToCam;
 			for (int row = 0; row < 4; ++row) {
 				for (int col = 0; col < 4; ++col) {
-					float s = 0.0f;
-					for (int k = 0; k < 4; ++k) {
-						s += proj[row][k] * w2c[k][col];
-					}
-					a_out[row * 4 + col] = s;
+					a_out[row * 4 + col] = w2c[row][col];
 				}
 			}
 		}

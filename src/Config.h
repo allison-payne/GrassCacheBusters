@@ -55,6 +55,7 @@ namespace SGC
 		std::size_t distantMaxActiveCells = 81;
 		std::size_t distantMaxInstances = 250000;
 		int         distantDepthTargetIdx = 0;
+		bool        distantDebugBands = false;
 
 		static std::filesystem::path GetIniPath()
 		{
@@ -183,6 +184,7 @@ namespace SGC
 				distantMaxActiveCells = static_cast<std::size_t>(ReadUInt(L"DistantGrass", L"MaxActiveCells", 81, path));
 				distantMaxInstances = static_cast<std::size_t>(ReadUInt(L"DistantGrass", L"MaxInstances", 250000, path));
 				distantDepthTargetIdx = ReadInt(L"DistantGrass", L"DepthTargetIndex", 0, path);
+				distantDebugBands = ReadBool(L"DistantGrass", L"DebugBands", false, path);
 			}
 
 			// NGIO-style marker file overrides Enabled=0 when launched from MO2 plugin

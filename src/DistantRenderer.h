@@ -132,6 +132,21 @@ float4 PSMain(PSIn input) : SV_TARGET
             discard;
     }
 
+    if (gDepthInfo.z > 0.5)
+    {
+        float3 bandCol = (input.dist < 6500.0) ? float3(1.0, 0.15, 0.15) :
+                         (input.dist < 12000.0) ? float3(0.15, 1.0, 0.15) :
+                         float3(0.20, 0.50, 1.0);
+        if (gScreenInfo.w > 0.5)
+        {
+            float4 tex = gDiffuse.Sample(gColorSamp, input.uv);
+            if (tex.a * input.fade < 0.22)
+                discard;
+            return float4(bandCol, 1.0);
+        }
+        return float4(bandCol, input.fade);
+    }
+
     // Distance fog / aerial perspective so distant grass blends into atmospheric haze instead of popping forward
     float fogFactor = saturate((input.dist - 4000.0) / 14000.0);
     fogFactor = fogFactor * fogFactor * (3.0 - 2.0 * fogFactor);
@@ -655,6 +670,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 			cb.screenInfo[2] = depthSRV ? 1.0f : 0.0f;
 			cb.depthInfo[0] = depthW_;
 			cb.depthInfo[1] = depthH_;
+			cb.depthInfo[2] = cfg_->distantDebugBands ? 1.0f : 0.0f;
 
 			if (SUCCEEDED(ctx->Map(frameCB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
 				std::memcpy(mapped.pData, &cb, sizeof(cb));

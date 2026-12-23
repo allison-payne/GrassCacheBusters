@@ -40,6 +40,7 @@ namespace SGC::DistantRenderer
 {
 	using Microsoft::WRL::ComPtr;
 	using Present_t = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+	using OMSetRT_t = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*, ID3D11DepthStencilView*);
 
 struct alignas(16) FrameCB
 	{
@@ -322,16 +323,93 @@ float4 PSMain(PSIn input) : SV_TARGET
 			realPresent_ = reinterpret_cast<Present_t>(vtbl[8]);
 			vtbl[8] = reinterpret_cast<void*>(&HookedPresent);
 			VirtualProtect(&vtbl[8], sizeof(void*), oldProt, &oldProt);
+
+			if (rd->context) {
+				auto** cvtbl = *reinterpret_cast<void***>(rd->context);
+				if (cvtbl && cvtbl[33]) {
+					DWORD oldCProt = 0;
+					if (VirtualProtect(&cvtbl[33], sizeof(void*), PAGE_READWRITE, &oldCProt)) {
+						realOMSetRT_ = reinterpret_cast<OMSetRT_t>(cvtbl[33]);
+						cvtbl[33] = reinterpret_cast<void*>(&HookedOMSetRT);
+						VirtualProtect(&cvtbl[33], sizeof(void*), oldCProt, &oldCProt);
+						REX::INFO("SGC [Renderer]: hooked ID3D11DeviceContext::OMSetRenderTargets (slot 33) for pre-forward pass trace"sv);
+					}
+				}
+			}
+
 			hookInstalled_.store(true, std::memory_order_release);
 			REX::INFO("SGC [Renderer]: hooked IDXGISwapChain::Present (Stage 1A D3D11 instanced grass LOD, depthIdx={}, maxInst={})"sv,
 				cfg_->distantDepthTargetIdx, cfg_->distantMaxInstances);
 		}
 
 	private:
+		static void STDMETHODCALLTYPE HookedOMSetRT(
+			ID3D11DeviceContext* a_ctx,
+			UINT a_numViews,
+			ID3D11RenderTargetView* const* a_ppRTVs,
+			ID3D11DepthStencilView* a_pDSV)
+		{
+			auto& self = GetSingleton();
+			if (self.traceActive_.load(std::memory_order_relaxed) && a_pDSV && self.resolvedDepthIdx_ >= 0 && self.resolvedDepthIdx_ < 13) {
+				if (auto* rd = RE::BSGraphics::RendererData::GetSingleton()) {
+					const auto& dt = rd->depthStencilTargets[self.resolvedDepthIdx_];
+					int dsvKind = -1;
+					for (int k = 0; k < 4; ++k) {
+						if (a_pDSV == dt.dsView[k]) { dsvKind = k; break; }
+						if (a_pDSV == dt.dsViewReadOnlyDepth[k]) { dsvKind = 10 + k; break; }
+						if (a_pDSV == dt.dsViewReadOnlyStencil[k]) { dsvKind = 20 + k; break; }
+						if (a_pDSV == dt.dsViewReadOnlyDepthStencil[k]) { dsvKind = 30 + k; break; }
+					}
+					if (dsvKind >= 0 && self.traceSeq_ < 48) {
+						int rtIdx = -1;
+						int rtFmt = -1;
+						UINT rtW = 0, rtH = 0;
+						if (a_numViews > 0 && a_ppRTVs && a_ppRTVs[0]) {
+							for (int i = 0; i < 101; ++i) {
+								if (rd->renderTargets[i].rtView == a_ppRTVs[0]) { rtIdx = i; break; }
+							}
+							if (a_ppRTVs[0] == rd->renderWindow[0].swapChainRenderTarget.rtView) {
+								rtIdx = 999;
+							}
+							D3D11_RENDER_TARGET_VIEW_DESC rvd{};
+							a_ppRTVs[0]->GetDesc(&rvd);
+							rtFmt = static_cast<int>(rvd.Format);
+							ID3D11Resource* res = nullptr;
+							a_ppRTVs[0]->GetResource(&res);
+							if (res) {
+								ID3D11Texture2D* tex = nullptr;
+								if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex))) && tex) {
+									D3D11_TEXTURE2D_DESC td{};
+									tex->GetDesc(&td);
+									rtW = td.Width;
+									rtH = td.Height;
+									tex->Release();
+								}
+								res->Release();
+							}
+						}
+						REX::INFO("SGC [PassTrace] #{:02d}: nRTV={} rt0={} ({}x{} fmt={}) dsvKind={}"sv,
+							self.traceSeq_++, a_numViews, rtIdx, rtW, rtH, rtFmt, dsvKind);
+					}
+				}
+			}
+			self.realOMSetRT_(a_ctx, a_numViews, a_ppRTVs, a_pDSV);
+		}
+
 		static HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* a_sc, UINT a_sync, UINT a_flags)
 		{
 			auto& self = GetSingleton();
+			if (self.traceActive_.load(std::memory_order_relaxed)) {
+				self.traceActive_.store(false, std::memory_order_relaxed);
+				REX::INFO("SGC [PassTrace]: frame trace complete ({} entries)"sv, self.traceSeq_);
+			}
 			self.RenderFrame(a_sc);
+			if (self.traceState_ == 1 && self.resolvedDepthIdx_ >= 0) {
+				self.traceState_ = 2;
+				self.traceSeq_ = 0;
+				self.traceActive_.store(true, std::memory_order_relaxed);
+				REX::INFO("SGC [PassTrace]: arming single-frame OMSetRenderTargets trace for DST[{}]"sv, self.resolvedDepthIdx_);
+			}
 			return self.realPresent_(a_sc, a_sync, a_flags);
 		}
 
@@ -789,7 +867,11 @@ float4 PSMain(PSIn input) : SV_TARGET
 
 		Config* cfg_ = nullptr;
 		Present_t realPresent_ = nullptr;
+		OMSetRT_t realOMSetRT_ = nullptr;
 		std::atomic<bool> hookInstalled_{ false };
+		std::atomic<bool> traceActive_{ false };
+		int traceState_ = 1;
+		int traceSeq_ = 0;
 		bool resourcesReady_ = false;
 		bool depthProbed_ = false;
 		bool depthSameRes_ = false;

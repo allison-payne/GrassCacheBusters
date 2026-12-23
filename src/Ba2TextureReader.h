@@ -1,5 +1,6 @@
 #pragma once
 
+#include <lz4frame.h>
 #include <zlib.h>
 
 #include <algorithm>
@@ -105,6 +106,7 @@ namespace SGC::Ba2Tex
 			const std::string key = NormalizeKey(a_texPath);
 			auto it = entries_.find(key);
 			if (it == entries_.end()) {
+				REX::WARN("SGC [BA2Tex]: key NOT in index: '{}'"sv, key);
 				return false;
 			}
 			const auto& e = it->second;
@@ -112,11 +114,13 @@ namespace SGC::Ba2Tex
 			UINT blockSize = 0;
 			bool blockCompressed = false;
 			if (!FormatBlockInfo(fmt, blockSize, blockCompressed)) {
+				REX::WARN("SGC [BA2Tex]: unsupported fmt={} for '{}'"sv, e.dxgiFormat, key);
 				return false;
 			}
 
 			std::ifstream fh(e.archivePath, std::ios::binary);
 			if (!fh.is_open()) {
+				REX::WARN("SGC [BA2Tex]: open failed '{}'"sv, e.archivePath.string());
 				return false;
 			}
 
@@ -127,15 +131,49 @@ namespace SGC::Ba2Tex
 				const std::size_t readSz = c.packedSize ? c.packedSize : c.unpackedSize;
 				std::vector<std::uint8_t> raw(readSz);
 				if (!fh.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(readSz))) {
+					REX::WARN("SGC [BA2Tex]: read chunk failed for '{}' off={} sz={}"sv, key, c.offset, readSz);
 					return false;
 				}
 				const std::size_t oldSz = mipData.size();
 				mipData.resize(oldSz + c.unpackedSize);
 				if (c.packedSize) {
-					uLongf destLen = c.unpackedSize;
-					const int zrc = uncompress(mipData.data() + oldSz, &destLen, raw.data(), static_cast<uLong>(raw.size()));
-					if (zrc != Z_OK || destLen != c.unpackedSize) {
-						return false;
+					const bool isLz4Frame = (raw.size() >= 4 &&
+						raw[0] == 0x04 && raw[1] == 0x22 && raw[2] == 0x4D && raw[3] == 0x18);
+					if (isLz4Frame) {
+						LZ4F_dctx* dctx = nullptr;
+						if (LZ4F_isError(LZ4F_createDecompressionContext(&dctx, LZ4F_VERSION)) || !dctx) {
+							REX::WARN("SGC [BA2Tex]: LZ4F ctx create failed '{}'"sv, key);
+							return false;
+						}
+						std::size_t srcPos = 0;
+						std::size_t dstPos = 0;
+						while (srcPos < raw.size() && dstPos < c.unpackedSize) {
+							std::size_t dstCap = c.unpackedSize - dstPos;
+							std::size_t srcLen = raw.size() - srcPos;
+							const std::size_t ret = LZ4F_decompress(dctx, mipData.data() + oldSz + dstPos, &dstCap, raw.data() + srcPos, &srcLen, nullptr);
+							if (LZ4F_isError(ret)) {
+								REX::WARN("SGC [BA2Tex]: LZ4F failed '{}' err={}"sv, key, LZ4F_getErrorName(ret));
+								LZ4F_freeDecompressionContext(dctx);
+								return false;
+							}
+							srcPos += srcLen;
+							dstPos += dstCap;
+							if (ret == 0) {
+								break;
+							}
+						}
+						LZ4F_freeDecompressionContext(dctx);
+						if (dstPos != c.unpackedSize) {
+							REX::WARN("SGC [BA2Tex]: LZ4F short '{}' dst={} expect={}"sv, key, dstPos, c.unpackedSize);
+							return false;
+						}
+					} else {
+						uLongf destLen = c.unpackedSize;
+						const int zrc = uncompress(mipData.data() + oldSz, &destLen, raw.data(), static_cast<uLong>(raw.size()));
+						if (zrc != Z_OK || destLen != c.unpackedSize) {
+							REX::WARN("SGC [BA2Tex]: zlib failed '{}' zrc={} dest={} expect={}"sv, key, zrc, destLen, c.unpackedSize);
+							return false;
+						}
 					}
 				} else {
 					std::memcpy(mipData.data() + oldSz, raw.data(), readSz);
@@ -177,6 +215,7 @@ namespace SGC::Ba2Tex
 
 			ComPtr<ID3D11Texture2D> tex;
 			if (FAILED(a_dev->CreateTexture2D(&td, initData.data(), &tex))) {
+				REX::WARN("SGC [BA2Tex]: CreateTexture2D failed '{}' {}x{} mips={} fmt={}"sv, key, e.width, e.height, validMips, static_cast<int>(fmt));
 				return false;
 			}
 			D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};

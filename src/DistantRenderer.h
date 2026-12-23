@@ -121,6 +121,20 @@ PSIn VSMain(VSIn input)
 
 float4 PSMain(PSIn input) : SV_TARGET
 {
+    if (gDepthInfo.z > 1.5)
+    {
+        float2 uv = saturate(input.pos.xy / max(gScreenInfo.xy, float2(1.0, 1.0)));
+        int2 dpx = int2(uv * max(gDepthInfo.xy, float2(1.0, 1.0)));
+        dpx = clamp(dpx, int2(0, 0), max(int2(gDepthInfo.xy) - 1, int2(0, 0)));
+        float sd = gSceneDepth.Load(int3(dpx, 0));
+        float3 dcol;
+        if (sd >= 0.9999)      dcol = float3(1.0, 0.0, 1.0);   // MAGENTA = empty/sky/unwritten
+        else if (sd >= 0.995)  dcol = float3(0.15, 0.45, 1.0); // BLUE = far (>3000u)
+        else if (sd >= 0.970)  dcol = float3(0.15, 1.0, 0.25); // GREEN = mid (500..3000u)
+        else                   dcol = float3(0.12, 0.12, 0.12);// DARK = near (<500u)
+        return float4(dcol, 0.55);
+    }
+
     if (gScreenInfo.z > 0.5)
     {
         float2 uv = saturate(input.pos.xy / max(gScreenInfo.xy, float2(1.0, 1.0)));
@@ -132,7 +146,7 @@ float4 PSMain(PSIn input) : SV_TARGET
             discard;
     }
 
-    if (gDepthInfo.z > 0.5)
+    if (gDepthInfo.z > 0.5 && gDepthInfo.z < 1.5)
     {
         float3 bandCol = (input.dist < 6500.0) ? float3(1.0, 0.15, 0.15) :
                          (input.dist < 12000.0) ? float3(0.15, 1.0, 0.15) :
@@ -668,9 +682,12 @@ float4 PSMain(PSIn input) : SV_TARGET
 			cb.screenInfo[0] = static_cast<float>(rd->renderWindow[0].windowWidth);
 			cb.screenInfo[1] = static_cast<float>(rd->renderWindow[0].windowHeight);
 			cb.screenInfo[2] = depthSRV ? 1.0f : 0.0f;
+			if (!depthSRV && !depthDSV) {
+				return;
+			}
 			cb.depthInfo[0] = depthW_;
 			cb.depthInfo[1] = depthH_;
-			cb.depthInfo[2] = cfg_->distantDebugBands ? 1.0f : 0.0f;
+			cb.depthInfo[2] = static_cast<float>(cfg_->distantDebugBands);
 
 			if (SUCCEEDED(ctx->Map(frameCB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
 				std::memcpy(mapped.pData, &cb, sizeof(cb));

@@ -550,11 +550,32 @@ float4 PSMain(PSIn input) : SV_TARGET
 					dt.texture->GetDesc(&td);
 					const bool hasRO = dt.dsViewReadOnlyDepth[0] != nullptr;
 					const bool hasSRV = dt.srViewDepth != nullptr;
-					REX::INFO("SGC [Renderer]: DST[{}] {}x{} fmt={} hasRO={} hasSRV={}"sv,
-						i, td.Width, td.Height, static_cast<int>(td.Format), hasRO, hasSRV);
-					// Prefer largest R24G8_TYPELESS (44) target with srViewDepth (works at native & upscaled res)
+					// Sample a single center texel to see if this DST actually holds live scene depth (not cleared 1.0/0.0)
+					float centerDepth = -1.0f;
+					if (hasSRV && td.Format == DXGI_FORMAT_R24G8_TYPELESS) {
+						D3D11_TEXTURE2D_DESC sd{};
+						sd.Width = 1; sd.Height = 1; sd.MipLevels = 1; sd.ArraySize = 1;
+						sd.Format = td.Format; sd.SampleDesc.Count = 1;
+						sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+						ComPtr<ID3D11Texture2D> staging;
+						if (SUCCEEDED(rd->device->CreateTexture2D(&sd, nullptr, &staging))) {
+							D3D11_BOX box{ td.Width / 2, td.Height / 2, 0, td.Width / 2 + 1, td.Height / 2 + 1, 1 };
+							rd->context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, dt.texture, 0, &box);
+							D3D11_MAPPED_SUBRESOURCE ms{};
+							if (SUCCEEDED(rd->context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &ms))) {
+								std::uint32_t raw = 0;
+								std::memcpy(&raw, ms.pData, 4);
+								centerDepth = static_cast<float>(raw & 0x00FFFFFFu) / static_cast<float>(0x00FFFFFFu);
+								rd->context->Unmap(staging.Get(), 0);
+							}
+						}
+					}
+					REX::INFO("SGC [Renderer]: DST[{}] {}x{} fmt={} hasRO={} hasSRV={} centerZ={:.5f}"sv,
+						i, td.Width, td.Height, static_cast<int>(td.Format), hasRO, hasSRV, centerDepth);
+					// Prefer largest R24G8_TYPELESS (44) target whose center pixel is live scene depth (0 < z < 0.99999)
 					const UINT area = td.Width * td.Height;
-					if (hasSRV && td.Format == DXGI_FORMAT_R24G8_TYPELESS && area > bestArea) {
+					const bool live = (centerDepth > 0.0001f && centerDepth < 0.99999f);
+					if (hasSRV && td.Format == DXGI_FORMAT_R24G8_TYPELESS && (live ? (area >= bestArea) : (bestIdx < 0 && area > bestArea))) {
 						bestArea = area;
 						bestIdx = i;
 						depthSameRes_ = (static_cast<int>(td.Width) == sw && static_cast<int>(td.Height) == sh);

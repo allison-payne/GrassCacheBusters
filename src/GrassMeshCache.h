@@ -216,6 +216,49 @@ namespace SGC::GrassMeshCache
 		return SUCCEEDED(a_dev->CreateShaderResourceView(tex.Get(), &srvd, &a_outSRV));
 	}
 
+	// Minimal parser for Fallout 4 binary .BGSM material files to grab the diffuse .DDS path.
+	inline bool ParseBgsmDiffuse(const std::vector<std::uint8_t>& a_buf, std::string& a_outDiffuse)
+	{
+		a_outDiffuse.clear();
+		if (a_buf.size() < 40 || std::memcmp(a_buf.data(), "BGSM", 4) != 0) {
+			return false;
+		}
+		// Header: "BGSM"(4) + version(4) + tileFlags(4) + tileU(4) + tileV(4) + offU(4) + offV(4) + alpha(4) ...
+		// Scan safely for the first length-prefixed string containing ".dds" (robust across BGSM versions).
+		const std::size_t maxScan = std::min<std::size_t>(a_buf.size(), 512);
+		for (std::size_t i = 20; i + 8 < maxScan; ++i) {
+			std::uint32_t len = 0;
+			std::memcpy(&len, a_buf.data() + i, 4);
+			if (len < 6 || len > 260 || i + 4 + len > a_buf.size()) {
+				continue;
+			}
+			const char* s = reinterpret_cast<const char*>(a_buf.data() + i + 4);
+			bool ok = true;
+			for (std::uint32_t k = 0; k < len; ++k) {
+				const unsigned char c = static_cast<unsigned char>(s[k]);
+				if (c == 0) {
+					ok = (k == len - 1);
+					break;
+				}
+				if (c < 32 || c > 126) {
+					ok = false;
+					break;
+				}
+			}
+			if (!ok) {
+				continue;
+			}
+			std::string cand(s, strnlen(s, len));
+			std::string low = cand;
+			std::transform(low.begin(), low.end(), low.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+			if (low.find(".dds") != std::string::npos) {
+				a_outDiffuse = std::move(cand);
+				return true;
+			}
+		}
+		return false;
+	}
+
 	// Clean-room parser for simple Fallout 4 BSTriShape grass NIFs.
 	inline bool ParseGrassNif(
 		const std::vector<std::uint8_t>& a_buf,
@@ -291,10 +334,33 @@ namespace SGC::GrassMeshCache
 		if (!ReadPOD(a_buf, pos, numStrings) || !ReadPOD(a_buf, pos, maxStrLen)) {
 			return false;
 		}
+		std::vector<std::string> strings;
+		strings.reserve(numStrings);
 		for (std::uint32_t i = 0; i < numStrings; ++i) {
-			std::string dummy;
-			if (!ReadSizedString(a_buf, pos, dummy)) {
+			std::string s;
+			if (!ReadSizedString(a_buf, pos, s)) {
 				return false;
+			}
+			strings.push_back(std::move(s));
+		}
+		// Find any .bgsm material reference in the NIF string table
+		std::string bgsmPath;
+		for (const auto& s : strings) {
+			std::string low = s;
+			std::transform(low.begin(), low.end(), low.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+			if (low.find(".bgsm") != std::string::npos) {
+				bgsmPath = s;
+				break;
+			}
+		}
+		if (!bgsmPath.empty()) {
+			std::string fullMat = bgsmPath;
+			if (fullMat.size() < 10 || _strnicmp(fullMat.c_str(), "materials\\", 10) != 0) {
+				fullMat = "Materials\\" + fullMat;
+			}
+			std::vector<std::uint8_t> matBytes;
+			if (ReadVfsFile(fullMat, matBytes)) {
+				ParseBgsmDiffuse(matBytes, a_outDiffusePath);
 			}
 		}
 		std::uint32_t numGroups = 0;
@@ -448,8 +514,8 @@ namespace SGC::GrassMeshCache
 			}
 
 			mesh.valid = true;
-			REX::INFO("SGC [MeshCache]: loaded '{}' ({} verts, {} tris, tex={})"sv,
-				fullNif, verts.size(), inds.size() / 3, mesh.diffuseSRV != nullptr ? mesh.diffusePath : "none");
+			REX::INFO("SGC [MeshCache]: loaded '{}' ({} verts, {} tris, diffuse='{}', srv={})"sv,
+				fullNif, verts.size(), inds.size() / 3, mesh.diffusePath.empty() ? "none" : mesh.diffusePath, mesh.diffuseSRV != nullptr);
 			return &cache_.emplace(a_nifPath, std::move(mesh)).first->second;
 		}
 

@@ -125,11 +125,17 @@ float4 PSMain(PSIn input) : SV_TARGET
     if (gScreenInfo.z > 0.5)
     {
         float2 uv = saturate(input.pos.xy / max(gScreenInfo.xy, float2(1.0, 1.0)));
-        int2 dpx = int2(uv * max(gDepthInfo.xy, float2(1.0, 1.0)));
-        dpx = clamp(dpx, int2(0, 0), max(int2(gDepthInfo.xy) - 1, int2(0, 0)));
-        float sceneDepth = gSceneDepth.Load(int3(dpx, 0));
-        // Standard D3D11 depth (0=near, 1=far): tight ~33 ULP bias prevents foreground bleed-through.
-        if (input.pos.z > sceneDepth + 0.000002)
+        int2 maxPx = max(int2(gDepthInfo.xy) - 1, int2(0, 0));
+        int2 dpx = clamp(int2(uv * max(gDepthInfo.xy, float2(1.0, 1.0))), int2(0, 0), maxPx);
+        // 5-tap conservative minimum depth: kills sub-pixel/1440p->4K leaks across fences, curbs, roads, and windows.
+        float sd0 = gSceneDepth.Load(int3(dpx, 0));
+        float sd1 = gSceneDepth.Load(int3(clamp(dpx + int2( 1,  0), int2(0, 0), maxPx), 0));
+        float sd2 = gSceneDepth.Load(int3(clamp(dpx + int2(-1,  0), int2(0, 0), maxPx), 0));
+        float sd3 = gSceneDepth.Load(int3(clamp(dpx + int2( 0,  1), int2(0, 0), maxPx), 0));
+        float sd4 = gSceneDepth.Load(int3(clamp(dpx + int2( 0, -1), int2(0, 0), maxPx), 0));
+        float sceneDepth = min(sd0, min(min(sd1, sd2), min(sd3, sd4)));
+        // Standard D3D11 depth (0=near, 1=far): conservative bias guarantees distant grass strictly loses ties.
+        if (input.pos.z >= sceneDepth - 0.000008)
             discard;
 
         if (gDepthInfo.z > 1.5)

@@ -294,6 +294,248 @@ def load_gras_and_ltex(lo: LoadOrder) -> tuple[dict[int, GrassRecord], dict[int,
     return gras_map, ltex_map
 
 
+# Substrings in STAT/SCOL/MSTT EditorIDs that should NOT exclude grass (foliage, FX, markers, water, terrain shells)
+OBJECT_EXCLUDE_SKIP_SUBSTRINGS = (
+    "tree", "bush", "shrub", "vine", "fern", "ivy", "grass", "weed", "hedge",
+    "flower", "plant", "leaf", "leaves", "branch", "log", "stump", "root",
+    "water", "puddle", "decal", "fx", "light", "fog", "mist", "smoke", "dust",
+    "marker", "trigger", "border", "lod", "landscape", "terrain", "dirt",
+    "mud", "gravel", "cliff", "boulder", "rock", "rubblepile", "trash", "leafpile",
+    "sky", "cloud", "horizon", "backdrop",
+)
+
+
+@dataclass
+class StaticBound:
+    """Local-space OBND bounding box for STAT/SCOL/MSTT records."""
+    min_x: float
+    min_y: float
+    min_z: float
+    max_x: float
+    max_y: float
+    max_z: float
+
+
+@dataclass
+class ExclusionBox:
+    """World-space oriented 2D footprint + Z span for fast grass culling."""
+    cx: float
+    cy: float
+    min_z: float
+    max_z: float
+    hx: float
+    hy: float
+    cos_rz: float
+    sin_rz: float
+
+
+def load_static_bounds(lo: LoadOrder) -> dict[int, StaticBound]:
+    """Scan STAT, SCOL, and MSTT records for eligible OBND exclusion boxes."""
+    bounds: dict[int, StaticBound] = {}
+    for pname, path, _is_esl, _slot in lo.plugins:
+        pk = pname.lower()
+        with path.open("rb") as fh:
+            hdr = fh.read(24)
+            if len(hdr) < 24 or hdr[:4] != b"TES4":
+                continue
+            fh.seek(struct.unpack_from("<I", hdr, 4)[0], 1)
+            fsize = path.stat().st_size
+            while fh.tell() < fsize:
+                gh = fh.read(24)
+                if len(gh) < 24 or gh[:4] != b"GRUP":
+                    break
+                gsize = struct.unpack_from("<I", gh, 4)[0]
+                glabel = gh[8:12]
+                g_end = fh.tell() + gsize - 24
+                if glabel not in (b"STAT", b"SCOL", b"MSTT"):
+                    fh.seek(g_end)
+                    continue
+                while fh.tell() < g_end:
+                    rh = fh.read(24)
+                    if len(rh) < 24:
+                        break
+                    rtype = rh[:4]
+                    rsize = struct.unpack_from("<I", rh, 4)[0]
+                    rflags = struct.unpack_from("<I", rh, 8)[0]
+                    rfid = lo.resolve_formid(pk, struct.unpack_from("<I", rh, 12)[0])
+                    rdata = fh.read(rsize)
+                    if rtype not in (b"STAT", b"SCOL", b"MSTT"):
+                        continue
+                    edid = ""
+                    obnd: tuple[int, int, int, int, int, int] | None = None
+                    for sig, payload in iter_subrecords(rdata, bool(rflags & 0x00040000)):
+                        if sig == b"EDID":
+                            edid = payload.rstrip(b"\x00").decode("utf-8", errors="ignore").lower()
+                        elif sig == b"OBND" and len(payload) >= 12:
+                            obnd = struct.unpack_from("<6h", payload, 0)
+                    if obnd is None:
+                        continue
+                    if edid and any(tok in edid for tok in OBJECT_EXCLUDE_SKIP_SUBSTRINGS):
+                        bounds.pop(rfid, None)
+                        continue
+                    min_x, min_y, min_z, max_x, max_y, max_z = obnd
+                    sx = max_x - min_x
+                    sy = max_y - min_y
+                    sz = max_z - min_z
+                    # Skip tiny clutter (<56u footprint), paper-thin planes, and massive backdrop shells
+                    if max(sx, sy) < 56 or min(sx, sy) > 8192 or sz < 4:
+                        bounds.pop(rfid, None)
+                        continue
+                    bounds[rfid] = StaticBound(
+                        float(min_x), float(min_y), float(min_z),
+                        float(max_x), float(max_y), float(max_z),
+                    )
+    return bounds
+
+
+def collect_static_exclusions(
+    lo: LoadOrder,
+    target_worlds: list[str],
+    static_bounds: dict[int, StaticBound],
+    margin: float = 8.0,
+) -> dict[str, dict[tuple[int, int], list[ExclusionBox]]]:
+    """Collect winning placed REFR footprints bucketed by overlapped cell (x, y)."""
+    targets_map = {w.lower(): w for w in target_worlds}
+    out: dict[str, dict[tuple[int, int], list[ExclusionBox]]] = {w: {} for w in target_worlds}
+    winning_refs: dict[str, dict[int, tuple[int, ExclusionBox]]] = {w: {} for w in target_worlds}
+
+    def walk_refs(fh, end_pos: int, pk: str, wname: str, w_refs: dict[int, tuple[int, ExclusionBox]]):
+        while fh.tell() < end_pos:
+            hdr = fh.read(24)
+            if len(hdr) < 24:
+                break
+            rt = hdr[:4]
+            sz = struct.unpack_from("<I", hdr, 4)[0]
+            if rt == b"GRUP":
+                gtype = struct.unpack_from("<I", hdr, 12)[0]
+                g_end = fh.tell() + sz - 24
+                if gtype in (4, 5, 6, 8, 9, 10):
+                    walk_refs(fh, g_end, pk, wname, w_refs)
+                else:
+                    fh.seek(g_end)
+            elif rt == b"REFR":
+                rflags = struct.unpack_from("<I", hdr, 8)[0]
+                rfid = lo.resolve_formid(pk, struct.unpack_from("<I", hdr, 12)[0])
+                # Skip deleted (0x20) or initially disabled (0x800) refs
+                if rflags & 0x00000820:
+                    w_refs.pop(rfid, None)
+                    fh.seek(sz, 1)
+                    continue
+                rdata = fh.read(sz)
+                base_fid = 0
+                pos_rot: tuple[float, ...] | None = None
+                scale = 1.0
+                for sig, payload in iter_subrecords(rdata, bool(rflags & 0x00040000)):
+                    if sig == b"NAME" and len(payload) == 4:
+                        base_fid = lo.resolve_formid(pk, struct.unpack_from("<I", payload, 0)[0])
+                    elif sig == b"DATA" and len(payload) >= 24:
+                        pos_rot = struct.unpack_from("<6f", payload, 0)
+                    elif sig == b"XSCL" and len(payload) >= 4:
+                        s_val = struct.unpack_from("<f", payload, 0)[0]
+                        if math.isfinite(s_val) and 0.05 <= s_val <= 20.0:
+                            scale = s_val
+                sb = static_bounds.get(base_fid)
+                if sb is None or pos_rot is None:
+                    w_refs.pop(rfid, None)
+                    continue
+                px, py, pz, _rx, _ry, rz = pos_rot
+                lx0 = (sb.min_x + sb.max_x) * 0.5 * scale
+                ly0 = (sb.min_y + sb.max_y) * 0.5 * scale
+                hx = (sb.max_x - sb.min_x) * 0.5 * scale + margin
+                hy = (sb.max_y - sb.min_y) * 0.5 * scale + margin
+                cos_r = math.cos(-rz)
+                sin_r = math.sin(-rz)
+                # Rotate local center offset by +rz into world space
+                cos_p = math.cos(rz)
+                sin_p = math.sin(rz)
+                cx = px + lx0 * cos_p - ly0 * sin_p
+                cy = py + lx0 * sin_p + ly0 * cos_p
+                box = ExclusionBox(
+                    cx=cx, cy=cy,
+                    min_z=pz + sb.min_z * scale,
+                    max_z=pz + sb.max_z * scale,
+                    hx=hx, hy=hy,
+                    cos_rz=cos_r, sin_rz=sin_r,
+                )
+                w_refs[rfid] = (base_fid, box)
+            else:
+                fh.seek(sz, 1)
+
+    for pname, path, _is_esl, _slot in lo.plugins:
+        pk = pname.lower()
+        with path.open("rb") as fh:
+            hdr = fh.read(24)
+            if len(hdr) < 24 or hdr[:4] != b"TES4":
+                continue
+            fh.seek(struct.unpack_from("<I", hdr, 4)[0], 1)
+            fsize = path.stat().st_size
+            while fh.tell() < fsize:
+                gh = fh.read(24)
+                if len(gh) < 24 or gh[:4] != b"GRUP":
+                    break
+                gsize = struct.unpack_from("<I", gh, 4)[0]
+                glabel = gh[8:12]
+                g_end = fh.tell() + gsize - 24
+                if glabel != b"WRLD":
+                    fh.seek(g_end)
+                    continue
+                cur_wname: str | None = None
+                while fh.tell() < g_end:
+                    rh = fh.read(24)
+                    if len(rh) < 24:
+                        break
+                    rtype = rh[:4]
+                    rsize = struct.unpack_from("<I", rh, 4)[0]
+                    if rtype == b"WRLD":
+                        rflags = struct.unpack_from("<I", rh, 8)[0]
+                        rdata = fh.read(rsize)
+                        edid = ""
+                        for sig, payload in iter_subrecords(rdata, bool(rflags & 0x00040000)):
+                            if sig == b"EDID":
+                                edid = payload.rstrip(b"\x00").decode("utf-8", errors="ignore").lower()
+                        cur_wname = targets_map.get(edid)
+                    elif rtype == b"GRUP":
+                        cg_end = fh.tell() + rsize - 24
+                        if cur_wname:
+                            walk_refs(fh, cg_end, pk, cur_wname, winning_refs[cur_wname])
+                        else:
+                            fh.seek(cg_end)
+                    else:
+                        fh.seek(rsize, 1)
+
+    # Bucket winning boxes into every overlapped cell
+    for wname, w_refs in winning_refs.items():
+        buckets = out[wname]
+        for _base_fid, b in w_refs.values():
+            ex = abs(b.hx * b.cos_rz) + abs(b.hy * b.sin_rz)
+            ey = abs(b.hx * b.sin_rz) + abs(b.hy * b.cos_rz)
+            min_cx = int(math.floor((b.cx - ex) / CELL_SIZE))
+            max_cx = int(math.floor((b.cx + ex) / CELL_SIZE))
+            min_cy = int(math.floor((b.cy - ey) / CELL_SIZE))
+            max_cy = int(math.floor((b.cy + ey) / CELL_SIZE))
+            for bx in range(min_cx, max_cx + 1):
+                for by in range(min_cy, max_cy + 1):
+                    buckets.setdefault((bx, by), []).append(b)
+    return out
+
+
+def point_in_exclusions(wx: float, wy: float, pz: float, boxes: list[ExclusionBox] | None, z_pad: float = 24.0) -> bool:
+    if not boxes:
+        return False
+    for b in boxes:
+        if pz < b.min_z - z_pad or pz > b.max_z + z_pad:
+            continue
+        dx = wx - b.cx
+        dy = wy - b.cy
+        lx = dx * b.cos_rz - dy * b.sin_rz
+        if abs(lx) > b.hx:
+            continue
+        ly = dx * b.sin_rz + dy * b.cos_rz
+        if abs(ly) <= b.hy:
+            return True
+    return False
+
+
 def decode_land_record(data: bytes, compressed: bool, pk: str, lo: LoadOrder, cx: int, cy: int, water_h: float) -> LandData:
     land = LandData(cell_x=cx, cell_y=cy, water_height=water_h)
     cur_alpha_quad: int | None = None
@@ -588,6 +830,7 @@ def generate_cell_gid(
     density_mult: float = 1.0,
     water_margin: float = 24.0,
     skip_underwater: bool = True,
+    exclusions: list[ExclusionBox] | None = None,
     stats: dict[str, int] | None = None,
 ) -> bytes:
     if land.heights is None:
@@ -662,6 +905,11 @@ def generate_cell_gid(
                 slope_deg = math.degrees(math.acos(max(-1.0, min(1.0, normal[2]))))
                 wx = cell_origin_x + lx
                 wy = cell_origin_y + ly
+
+                if exclusions and point_in_exclusions(wx, wy, pz, exclusions):
+                    if stats is not None:
+                        stats["object_culled"] = stats.get("object_culled", 0) + 1
+                    continue
 
                 for gf, wt in grass_weights.items():
                     if gf not in quad_grass_cap:
@@ -768,6 +1016,8 @@ def main() -> int:
     ap.add_argument("--max-grass-types", type=int, default=0, help="0 = use season default (Seasons Change)")
     ap.add_argument("--water-margin", type=float, default=24.0, help="Keep grass at least N units above water height (default 24.0)")
     ap.add_argument("--allow-underwater", action="store_true", help="Include underwater/shoreline grass types (e.g. kelp/river grass)")
+    ap.add_argument("--object-margin", type=float, default=8.0, help="Padding around static object exclusion boxes (default 8.0)")
+    ap.add_argument("--no-object-exclude", action="store_true", help="Disable static object exclusion (No Grass In Objects)")
     ap.add_argument("--cell", nargs=2, type=int, metavar=("X", "Y"), help="Optional single-cell mode")
     ap.add_argument("--skip-existing", action="store_true")
     args = ap.parse_args()
@@ -799,11 +1049,19 @@ def main() -> int:
     total_cells = sum(len(v) for v in all_refs.values())
     print(f"[SCAN] Indexed {total_cells:,} winning LAND records in {time.time() - t0:.1f}s (streaming mode, low RAM)", flush=True)
 
+    all_exclusions: dict[str, dict[tuple[int, int], list[ExclusionBox]]] = {}
+    if not args.no_object_exclude:
+        t_obj = time.time()
+        static_bounds = load_static_bounds(lo)
+        all_exclusions = collect_static_exclusions(lo, worlds, static_bounds, margin=args.object_margin)
+        total_boxes = sum(len(b) for wm in all_exclusions.values() for b in wm.values())
+        print(f"[EXCL] Indexed {len(static_bounds):,} STAT/SCOL/MSTT bounds -> {total_boxes:,} cell-bucketed footprints in {time.time() - t_obj:.1f}s", flush=True)
+
     done = 0
     written = 0
     skipped = 0
     empty = 0
-    stats: dict[str, int] = {"water_culled": 0}
+    stats: dict[str, int] = {"water_culled": 0, "object_culled": 0}
     skip_underwater = not args.allow_underwater
     t_gen = time.time()
     open_files: dict[int, object] = {}
@@ -825,6 +1083,7 @@ def main() -> int:
                     ldata = fh.read(ref.size)
                     pk = lo.plugins[ref.plugin_idx][0].lower()
                     land = decode_land_record(ldata, ref.compressed, pk, lo, ref.cell_x, ref.cell_y, ref.water_height)
+                    cell_excl = all_exclusions.get(wname, {}).get((cx, cy))
                     gid = generate_cell_gid(
                         land,
                         gras_map,
@@ -834,6 +1093,7 @@ def main() -> int:
                         args.density_mult,
                         water_margin=args.water_margin,
                         skip_underwater=skip_underwater,
+                        exclusions=cell_excl,
                         stats=stats,
                     )
                     if gid:
@@ -862,7 +1122,7 @@ def main() -> int:
     elapsed = time.time() - t0
     print(
         f"[DONE] season={season_name} | written={written:,} empty={empty:,} skipped={skipped:,} "
-        f"water_culled={stats['water_culled']:,} | total_time={elapsed:.1f}s -> {out_dir}",
+        f"water_culled={stats['water_culled']:,} object_culled={stats['object_culled']:,} | total_time={elapsed:.1f}s -> {out_dir}",
         flush=True,
     )
     write_progress(prog_path, "done", season_name, "", done, total_cells, written)

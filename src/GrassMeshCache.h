@@ -504,12 +504,19 @@ namespace SGC::GrassMeshCache
 
 			if (!diffuse.empty()) {
 				std::string texPath = diffuse;
+				for (auto& ch : texPath) {
+					if (ch == '/') {
+						ch = '\\';
+					}
+				}
 				if (texPath.size() < 9 || _strnicmp(texPath.c_str(), "textures\\", 9) != 0) {
 					texPath = "Textures\\" + texPath;
 				}
 				std::vector<std::uint8_t> ddsBytes;
-				if (ReadVfsFile(texPath, ddsBytes)) {
-					CreateTextureFromDDS(a_dev, ddsBytes, mesh.diffuseSRV);
+				const bool readOk = ReadVfsFile(texPath, ddsBytes);
+				const bool texOk = readOk && CreateTextureFromDDS(a_dev, ddsBytes, mesh.diffuseSRV);
+				if (!texOk) {
+					REX::WARN("SGC [MeshCache]: tex fail '{}' readOk={} bytes={}"sv, texPath, readOk, ddsBytes.size());
 				}
 			}
 

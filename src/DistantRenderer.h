@@ -125,9 +125,8 @@ float4 PSMain(PSIn input) : SV_TARGET
         int2 dpx = int2(uv * max(gDepthInfo.xy, float2(1.0, 1.0)));
         dpx = clamp(dpx, int2(0, 0), max(int2(gDepthInfo.xy) - 1, int2(0, 0)));
         float sceneDepth = gSceneDepth.Load(int3(dpx, 0));
-        // Verified empirically against DST[3] (float_1/float_3): closer occluders have larger depth
-        // relative to our clip Z, so discard grass fragments that fail behind the occluder.
-        if (input.pos.z < sceneDepth - 0.00010)
+        // Standard D3D11 depth (0=near, 1=far): discard if grass fragment is farther than sceneDepth.
+        if (input.pos.z > sceneDepth + 0.00010)
             discard;
     }
 
@@ -593,11 +592,23 @@ float4 PSMain(PSIn input) : SV_TARGET
 							rd->context->CopyResource(staging.Get(), dt.texture);
 							D3D11_MAPPED_SUBRESOURCE ms{};
 							if (SUCCEEDED(rd->context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &ms))) {
-								const auto* row = static_cast<const std::uint8_t*>(ms.pData) + static_cast<std::size_t>(td.Height / 2) * ms.RowPitch;
-								std::uint32_t raw = 0;
-								std::memcpy(&raw, row + static_cast<std::size_t>(td.Width / 2) * 4u, 4);
-								centerDepth = static_cast<float>(raw & 0x00FFFFFFu) / static_cast<float>(0x00FFFFFFu);
+								const auto readZ = [&](UINT x, UINT y) {
+									const auto* row = static_cast<const std::uint8_t*>(ms.pData) + static_cast<std::size_t>(y) * ms.RowPitch;
+									std::uint32_t raw = 0;
+									std::memcpy(&raw, row + static_cast<std::size_t>(x) * 4u, 4);
+									return static_cast<float>(raw & 0x00FFFFFFu) / static_cast<float>(0x00FFFFFFu);
+								};
+								const float zTop = readZ(td.Width / 2, td.Height / 8);
+								const float zMid = readZ(td.Width / 2, td.Height / 2);
+								const float zBot = readZ(td.Width / 2, td.Height * 7 / 8);
+								const float zL = readZ(td.Width / 8, td.Height / 2);
+								const float zR = readZ(td.Width * 7 / 8, td.Height / 2);
+								centerDepth = zMid;
 								rd->context->Unmap(staging.Get(), 0);
+								if (zMid > 0.0001f && zMid < 0.99999f) {
+									REX::INFO("SGC [Renderer]: DST[{}] profile top={:.5f} mid={:.5f} bot={:.5f} L={:.5f} R={:.5f}"sv,
+										i, zTop, zMid, zBot, zL, zR);
+								}
 							}
 						}
 					}

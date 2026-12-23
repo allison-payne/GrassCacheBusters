@@ -88,6 +88,24 @@ namespace
 		}
 	}
 
+	void ApplyUnifiedGrassINIOverride()
+	{
+		const bool unified = g_cfg.distantEnabled && g_cfg.distantRenderEnabled &&
+			g_cfg.distantNearFadeStart <= 0.0f && g_cfg.distantNearFadeEnd <= 0.0f;
+		if (!unified) {
+			return;
+		}
+		if (auto* ini = RE::INISettingCollection::GetSingleton()) {
+			if (auto* s1 = ini->GetSetting("bAllowCreateGrass:Grass")) {
+				s1->SetBinary(false);
+			}
+			if (auto* s2 = ini->GetSetting("bDrawShaderGrass:Grass")) {
+				s2->SetBinary(false);
+			}
+			REX::INFO("SGC [Config]: unified mode active (NearFade=0) — disabled vanilla bAllowCreateGrass/bDrawShaderGrass in memory"sv);
+		}
+	}
+
 	void MessageHandler(F4SE::MessagingInterface::Message* a_msg)
 	{
 		if (!a_msg) {
@@ -96,6 +114,7 @@ namespace
 		switch (a_msg->type) {
 		case F4SE::MessagingInterface::kGameDataReady:
 			RefreshSeasonGlobal(true);
+			ApplyUnifiedGrassINIOverride();
 			SGC::Precache::OnGameDataReady(g_cfg);
 			SGC::DistantGrass::RingManager::GetSingleton().Start(&g_cfg);
 			SGC::DistantRenderer::Renderer::GetSingleton().Install(&g_cfg);

@@ -104,8 +104,9 @@ PSIn VSMain(VSIn input)
 {
     PSIn o;
     float3 localPos = input.pos;
-    // Gentle horizon sway weighted toward blade tips
-    float sway = sin(gTime * 1.35 + input.row0.w * 0.013 + input.row1.w * 0.017) * 6.5 * input.uv.y;
+    // Gentle height-weighted breeze: roots (z=0) stay glued to the ground with zero stretching
+    float tipWeight = saturate(localPos.z / 48.0);
+    float sway = sin(gTime * 1.25 + input.row0.w * 0.013 + input.row1.w * 0.017) * 2.2 * tipWeight;
     localPos.x += sway;
 
     float4 lp = float4(localPos, 1.0);
@@ -187,9 +188,9 @@ float4 PSMain(PSIn input) : SV_TARGET
             discard;
         float3 baseCol = lerp(tex.rgb, pow(max(tex.rgb, 0.0), 2.2), isLinearHDR);
         float3 fogLinear = lerp(fogCol, pow(max(fogCol, 0.0), 2.2), isLinearHDR);
-        float3 col = baseCol * lerp(0.82, 1.04, gTint.a) * tipShade * ambient;
-        col = lerp(col, fogLinear, fogFactor * 0.45);
-        return float4(col, alpha * lerp(1.0, 0.78, fogFactor));
+        float3 col = baseCol * lerp(0.72, 0.92, gTint.a) * tipShade * ambient;
+        col = lerp(col, fogLinear, fogFactor * 0.35);
+        return float4(col, alpha * lerp(1.0, 0.80, fogFactor));
     }
 
     // Fallback tapered blade mask if NIF/DDS didn't load

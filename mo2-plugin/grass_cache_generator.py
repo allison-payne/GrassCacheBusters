@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -64,6 +65,29 @@ def _detect_f4se_dir() -> Path:
         if cand.is_dir():
             return cand
     return Path.home() / "Documents" / "My Games" / "Fallout4" / "F4SE"
+
+
+def _find_python() -> list[str] | None:
+    """Locate a real Python 3 executable (skips Windows Store App Execution Alias stubs)."""
+    cand = shutil.which("python")
+    if cand and "windowsapps" not in cand.lower():
+        return [cand]
+    cand = shutil.which("python3")
+    if cand and "windowsapps" not in cand.lower():
+        return [cand]
+    py_launcher = shutil.which("py")
+    if py_launcher and "windowsapps" not in py_launcher.lower():
+        return [py_launcher, "-3"]
+    for root in (
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Python",
+        Path(r"C:\Program Files"),
+        Path(r"C:\\"),
+    ):
+        if root.is_dir():
+            for exe in sorted(root.glob("Python3*/python.exe"), reverse=True):
+                if exe.is_file():
+                    return [str(exe)]
+    return None
 
 
 def _find_offline_gen() -> Path:
@@ -320,8 +344,20 @@ class GrassCacheDialog(QDialog):
         except Exception:
             pass
         worlds = self._selected_worldspaces()
+        py_cmd = _find_python()
+        if not py_cmd:
+            self._append_log("[ERROR] Python 3 not found. Install Python 3.10+ from https://www.python.org/downloads/ (check 'Add Python to PATH').")
+            QMessageBox.critical(
+                self,
+                PLUGIN_NAME,
+                "Python 3 executable not found (the Microsoft Store alias stub is not real Python).\n\n"
+                "Please install Python 3.10+ from python.org and check 'Add python.exe to PATH', "
+                "then restart MO2 and try again.",
+            )
+            self._on_stop()
+            return
         cmd = [
-            "python",
+            *py_cmd,
             "-u",
             str(OFFLINE_GEN_SCRIPT),
             "--profile", self._profile_path(),
@@ -334,17 +370,24 @@ class GrassCacheDialog(QDialog):
         ]
         if self.chk_skip_existing.isChecked():
             cmd.append("--skip-existing")
-        self._append_log(f"[RUN] Season={self._current_season} | Profile={self._organizer.profileName()}")
-        self._proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        self.lbl_status.setText(f"scanning | {self._current_season} | (0/0) | written=0")
+        self._append_log(f"[RUN] Season={self._current_season} | Profile={self._organizer.profileName()} | Python={' '.join(py_cmd)}")
+        try:
+            self._proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except Exception as exc:
+            self._append_log(f"[ERROR] Failed to launch Python: {exc}")
+            QMessageBox.critical(self, PLUGIN_NAME, f"Failed to launch Python:\n{exc}")
+            self._on_stop()
+            return
         self._reader_thread = threading.Thread(target=self._pump_stdout, args=(self._proc,), daemon=True)
         self._reader_thread.start()
 
@@ -386,6 +429,8 @@ class GrassCacheDialog(QDialog):
         self._append_log("[STOP] Generation stopped by user.")
 
     def _refresh_status_label(self) -> None:
+        if not self._running:
+            return
         if PROGRESS_FILE.is_file():
             try:
                 p = json.loads(PROGRESS_FILE.read_text(encoding="utf-8"))

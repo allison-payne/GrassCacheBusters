@@ -807,8 +807,10 @@ float4 PSMain(PSIn input) : SV_TARGET
 
 			ctx->OMSetRenderTargets(1, &backRTV, depthDSV);
 			// Preserve the engine's exact active viewport on hardware-depth passes!
-			// Fallout 4 uses MinDepth=0.01 (reserving 0..0.01 for 1st-person arms) and DRS/FSR
-			// can dynamically shrink the viewport (e.g. 1706x960 inside a 2560x1440 texture).
+			// Fallout 4 uses MinDepth=0.01 (reserving 0..0.01 for 1st-person arms) and FSR/DRS
+			// can render into a top-left sub-rect (e.g. 1706x960 inside a 2560x1440 DST[3]).
+			// Pass #44 sometimes inherits a stale full-res viewport (2560x1440) from the prior pass,
+			// so track the true active sub-rect of DST[3] and never blow grass past it.
 			D3D11_VIEWPORT vp{};
 			if (a_hardwareDepth && guard.numViewports > 0 && guard.viewports[0].Width > 0.0f && guard.viewports[0].Height > 0.0f) {
 				vp = guard.viewports[0];
@@ -817,6 +819,82 @@ float4 PSMain(PSIn input) : SV_TARGET
 				vp.Height = targetH;
 				vp.MinDepth = 0.0f;
 				vp.MaxDepth = 1.0f;
+			}
+			if (a_hardwareDepth && dIdx >= 0 && dIdx < 13) {
+				// Record any genuine sub-rect viewport we observe from the engine.
+				if (vp.Width > 0.0f && vp.Height > 0.0f && (vp.Width < targetW - 2.0f || vp.Height < targetH - 2.0f)) {
+					if (!hasSubVp_ || static_cast<int>(vp.Width) != static_cast<int>(subVp_.Width) || static_cast<int>(vp.Height) != static_cast<int>(subVp_.Height)) {
+						subVp_ = vp;
+						hasSubVp_ = true;
+						REX::INFO("SGC [Renderer]: locked DRS/FSR active viewport ({:.0f},{:.0f} {:.0f}x{:.0f}, z={:.2f}..{:.2f}) inside ({:.0f}x{:.0f})"sv,
+							vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height, vp.MinDepth, vp.MaxDepth, targetW, targetH);
+					}
+				} else if (!dstBoundsProbed_) {
+					// First frame saw full-res viewport: probe DST[3] once to catch an active sub-rect immediately.
+					dstBoundsProbed_ = true;
+					const auto& pdt = rd->depthStencilTargets[dIdx];
+					if (pdt.texture) {
+						D3D11_TEXTURE2D_DESC td{};
+						pdt.texture->GetDesc(&td);
+						if (td.Format == DXGI_FORMAT_R24G8_TYPELESS && td.Width >= 640 && td.Height >= 360) {
+							D3D11_TEXTURE2D_DESC sd{};
+							sd.Width = td.Width; sd.Height = td.Height; sd.MipLevels = 1; sd.ArraySize = 1;
+							sd.Format = td.Format; sd.SampleDesc.Count = 1;
+							sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+							ComPtr<ID3D11Texture2D> staging;
+							if (SUCCEEDED(rd->device->CreateTexture2D(&sd, nullptr, &staging))) {
+								ctx->CopyResource(staging.Get(), pdt.texture);
+								D3D11_MAPPED_SUBRESOURCE ms{};
+								if (SUCCEEDED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &ms))) {
+									auto sampleAt = [&](UINT x, UINT y) {
+										const auto* row = static_cast<const std::uint8_t*>(ms.pData) + static_cast<std::size_t>(y) * ms.RowPitch;
+										std::uint32_t raw = 0;
+										std::memcpy(&raw, row + static_cast<std::size_t>(x) * 4u, 4);
+										return static_cast<float>(raw & 0x00FFFFFFu) / static_cast<float>(0x00FFFFFFu);
+									};
+									// Find bottommost non-cleared pixel across a few interior columns (ground is never z=1.0).
+									UINT maxY = 0;
+									for (UINT cx : { td.Width / 4, td.Width / 2, (td.Width * 5) / 8 }) {
+										for (UINT y = td.Height; y-- > 0; ) {
+											if (sampleAt(cx, y) < 0.99999f) {
+												maxY = std::max(maxY, y + 1);
+												break;
+											}
+										}
+									}
+									// Find rightmost non-cleared pixel across a couple lower-mid rows.
+									UINT maxX = 0;
+									for (UINT ry : { td.Height / 2, (td.Height * 5) / 8 }) {
+										for (UINT x = td.Width; x-- > 0; ) {
+											if (sampleAt(x, ry) < 0.99999f) {
+												maxX = std::max(maxX, x + 1);
+												break;
+											}
+										}
+									}
+									ctx->Unmap(staging.Get(), 0);
+									if (maxX > 320 && maxY > 180 && (maxX < td.Width - 16 || maxY < td.Height - 16)) {
+										subVp_ = vp;
+										subVp_.TopLeftX = 0.0f;
+										subVp_.TopLeftY = 0.0f;
+										subVp_.Width = static_cast<float>(maxX);
+										subVp_.Height = static_cast<float>(maxY);
+										hasSubVp_ = true;
+										REX::INFO("SGC [Renderer]: probed DST[{}] active sub-rect ({}x{} inside {}x{}, z={:.2f}..{:.2f})"sv,
+											dIdx, maxX, maxY, td.Width, td.Height, subVp_.MinDepth, subVp_.MaxDepth);
+									}
+								}
+							}
+						}
+					}
+				}
+				// If pass #44 handed us a stale full-res viewport while DST[3] is sub-rect, override to subVp_!
+				if (hasSubVp_ && (vp.Width >= targetW - 2.0f && vp.Height >= targetH - 2.0f)) {
+					vp.TopLeftX = subVp_.TopLeftX;
+					vp.TopLeftY = subVp_.TopLeftY;
+					vp.Width = subVp_.Width;
+					vp.Height = subVp_.Height;
+				}
 			}
 			ctx->RSSetViewports(1, &vp);
 			ctx->RSSetState(rasterState_.Get());
@@ -863,14 +941,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 			}
 
 			const auto now = std::chrono::steady_clock::now();
-			if (now - lastLog_ >= std::chrono::seconds(2)) {
+			if (now - lastLog_ >= std::chrono::seconds(10)) {
 				lastLog_ = now;
-				auto* pcamDbg = RE::PlayerCamera::GetSingleton();
-				RE::NiCamera* pcamNi = (pcamDbg && pcamDbg->cameraRoot) ? FindNiCamera(pcamDbg->cameraRoot.get()) : nullptr;
-				const auto& r = niCam->world.rotate;
-				const auto& vf = niCam->viewFrustum;
-				const auto& vp0 = guard.viewports[0];
-				const auto& w2c = niCam->worldToCam;
 				// Project first instance through cb.viewProj to verify NDC/clip polarity
 				const auto& s0 = gpuInstances_[0];
 				const float px = s0.row0[3], py = s0.row1[3], pz = s0.row2[3];
@@ -879,21 +951,11 @@ float4 PSMain(PSIn input) : SV_TARGET
 				const float cz = cb.viewProj[8] * px + cb.viewProj[9] * py + cb.viewProj[10] * pz + cb.viewProj[11];
 				const float cw = cb.viewProj[12] * px + cb.viewProj[13] * py + cb.viewProj[14] * pz + cb.viewProj[15];
 				const float invW = (std::abs(cw) > 1e-5f) ? (1.0f / cw) : 0.0f;
-				REX::INFO("SGC [Renderer]: Stage1B drew {} inst ({}/{} realNIF, depthSRV={}, wsCulled={}) at ({:.0f},{:.0f},{:.0f}) | sample0=({:.0f},{:.0f},{:.0f}) clipW={:.1f} ndc=({:.2f},{:.2f},{:.4f})"sv,
+				REX::INFO("SGC [Renderer]: Stage1B drew {} inst ({}/{} realNIF, depthSRV={}, wsCulled={}) vp=({:.0f}x{:.0f},z={:.2f}..{:.2f}) at ({:.0f},{:.0f},{:.0f}) | sample0 clipW={:.1f} ndc=({:.2f},{:.2f},{:.4f})"sv,
 					gpuInstances_.size(), realMeshBatches, ranges.size(), depthSRV != nullptr,
 					DistantGrass::RingManager::GetSingleton().GetLastWorkshopCulled(),
-					eye.x, eye.y, eye.z, px, py, pz, cw, cx * invW, cy * invW, cz * invW);
-				REX::INFO("SGC [CamDiag]: sameCam={} numVP={} vp=({:.0f},{:.0f},{:.0f}x{:.0f},z={:.2f}..{:.2f}) target=({:.0f}x{:.0f}) port=({:.3f},{:.3f},{:.3f},{:.3f}) frust=(L{:.3f},R{:.3f},T{:.3f},B{:.3f},n={:.2f},f={:.0f},o={})"sv,
-					(niCam == pcamNi), guard.numViewports,
-					vp0.TopLeftX, vp0.TopLeftY, vp0.Width, vp0.Height, vp0.MinDepth, vp0.MaxDepth,
-					targetW, targetH,
-					niCam->port.left, niCam->port.right, niCam->port.top, niCam->port.bottom,
-					vf.left, vf.right, vf.top, vf.bottom, vf.near, vf.far, vf.ortho);
-				REX::INFO("SGC [CamDiag]: fwd=({:.3f},{:.3f},{:.3f}) up=({:.3f},{:.3f},{:.3f}) | w2c[1]=({:.4f},{:.4f},{:.4f},{:.1f}) w2c[3]=({:.4f},{:.4f},{:.4f},{:.1f})"sv,
-					r.entry[0].pt[1], r.entry[1].pt[1], r.entry[2].pt[1],
-					r.entry[0].pt[2], r.entry[1].pt[2], r.entry[2].pt[2],
-					w2c[1][0], w2c[1][1], w2c[1][2], w2c[1][3],
-					w2c[3][0], w2c[3][1], w2c[3][2], w2c[3][3]);
+					vp.Width, vp.Height, vp.MinDepth, vp.MaxDepth,
+					eye.x, eye.y, eye.z, cw, cx * invW, cy * invW, cz * invW);
 			}
 		}
 
@@ -909,6 +971,9 @@ float4 PSMain(PSIn input) : SV_TARGET
 		bool depthProbed_ = false;
 		bool depthSameRes_ = false;
 		int resolvedDepthIdx_ = -1;
+		bool dstBoundsProbed_ = false;
+		bool hasSubVp_ = false;
+		D3D11_VIEWPORT subVp_{};
 		float depthW_ = 1920.0f;
 		float depthH_ = 1080.0f;
 		std::uint32_t frameCounter_ = 0;

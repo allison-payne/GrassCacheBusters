@@ -127,15 +127,19 @@ float4 PSMain(PSIn input) : SV_TARGET
         float2 uv = saturate(input.pos.xy / max(gScreenInfo.xy, float2(1.0, 1.0)));
         int2 maxPx = max(int2(gDepthInfo.xy) - 1, int2(0, 0));
         int2 dpx = clamp(int2(uv * max(gDepthInfo.xy, float2(1.0, 1.0))), int2(0, 0), maxPx);
-        // 5-tap conservative minimum depth: kills sub-pixel/1440p->4K leaks across fences, curbs, roads, and windows.
-        float sd0 = gSceneDepth.Load(int3(dpx, 0));
-        float sd1 = gSceneDepth.Load(int3(clamp(dpx + int2( 1,  0), int2(0, 0), maxPx), 0));
-        float sd2 = gSceneDepth.Load(int3(clamp(dpx + int2(-1,  0), int2(0, 0), maxPx), 0));
-        float sd3 = gSceneDepth.Load(int3(clamp(dpx + int2( 0,  1), int2(0, 0), maxPx), 0));
-        float sd4 = gSceneDepth.Load(int3(clamp(dpx + int2( 0, -1), int2(0, 0), maxPx), 0));
-        float sceneDepth = min(sd0, min(min(sd1, sd2), min(sd3, sd4)));
+        // 9-tap conservative minimum depth (±1 and ±2 px cross): seals sub-pixel road seams and bush/fence gaps.
+        float sd = gSceneDepth.Load(int3(dpx, 0));
+        sd = min(sd, gSceneDepth.Load(int3(clamp(dpx + int2( 1,  0), int2(0, 0), maxPx), 0)));
+        sd = min(sd, gSceneDepth.Load(int3(clamp(dpx + int2(-1,  0), int2(0, 0), maxPx), 0)));
+        sd = min(sd, gSceneDepth.Load(int3(clamp(dpx + int2( 0,  1), int2(0, 0), maxPx), 0)));
+        sd = min(sd, gSceneDepth.Load(int3(clamp(dpx + int2( 0, -1), int2(0, 0), maxPx), 0)));
+        sd = min(sd, gSceneDepth.Load(int3(clamp(dpx + int2( 2,  0), int2(0, 0), maxPx), 0)));
+        sd = min(sd, gSceneDepth.Load(int3(clamp(dpx + int2(-2,  0), int2(0, 0), maxPx), 0)));
+        sd = min(sd, gSceneDepth.Load(int3(clamp(dpx + int2( 0,  2), int2(0, 0), maxPx), 0)));
+        sd = min(sd, gSceneDepth.Load(int3(clamp(dpx + int2( 0, -2), int2(0, 0), maxPx), 0)));
+        float sceneDepth = sd;
         // Standard D3D11 depth (0=near, 1=far): conservative bias guarantees distant grass strictly loses ties.
-        if (input.pos.z >= sceneDepth - 0.000008)
+        if (input.pos.z >= sceneDepth - 0.000016)
             discard;
 
         if (gDepthInfo.z > 1.5)
@@ -165,13 +169,13 @@ float4 PSMain(PSIn input) : SV_TARGET
     }
 
     // Time-of-day ambient brightness (gDepthInfo.w) + distance fog / aerial perspective
-    float ambient = clamp(gDepthInfo.w, 0.06, 1.0);
+    float ambient = clamp(gDepthInfo.w, 0.03, 1.0);
     float fogFactor = saturate((input.dist - 4000.0) / 14000.0);
     fogFactor = fogFactor * fogFactor * (3.0 - 2.0 * fogFactor);
-    float3 dayFog = lerp(float3(0.58, 0.64, 0.68), gTint.rgb * 0.85 + float3(0.28, 0.31, 0.34), 0.35);
-    float3 nightFog = float3(0.05, 0.06, 0.10);
-    float3 fogCol = lerp(nightFog, dayFog, smoothstep(0.08, 0.75, ambient));
-    float tipShade = lerp(0.52, 0.92, saturate(input.uv.y));
+    float3 dayFog = lerp(float3(0.54, 0.60, 0.64), gTint.rgb * 0.72 + float3(0.24, 0.27, 0.30), 0.30);
+    float3 nightFog = float3(0.02, 0.03, 0.05);
+    float3 fogCol = lerp(nightFog, dayFog, smoothstep(0.04, 0.80, ambient));
+    float tipShade = lerp(0.46, 0.86, saturate(input.uv.y));
 
     if (gScreenInfo.w > 0.5)
     {
@@ -699,9 +703,9 @@ float4 PSMain(PSIn input) : SV_TARGET
 					const float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
 					return t * t * (3.0f - 2.0f * t);
 				};
-				const float dawn = smoothstep(5.5f, 9.5f, hr);
-				const float dusk = 1.0f - smoothstep(16.5f, 20.5f, hr);
-				ambient = 0.08f + 0.92f * std::min(dawn, dusk);
+				const float dawn = smoothstep(6.0f, 9.5f, hr);
+				const float dusk = 1.0f - smoothstep(16.0f, 19.0f, hr);
+				ambient = 0.03f + 0.97f * std::min(dawn, dusk);
 			}
 			cb.depthInfo[0] = depthW_;
 			cb.depthInfo[1] = depthH_;

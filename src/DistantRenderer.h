@@ -100,7 +100,7 @@ PSIn VSMain(VSIn input)
     worldPos.y = dot(input.row1, lp);
     worldPos.z = dot(input.row2, lp);
 
-    o.pos = mul(float4(worldPos, 1.0), gViewProj);
+    o.pos = mul(gViewProj, float4(worldPos, 1.0));
     o.uv = input.uv;
     o.fade = input.meta.y;
     return o;
@@ -502,7 +502,34 @@ float4 PSMain(PSIn input) : SV_TARGET
 				return;
 			}
 			ID3D11DepthStencilView* depthDSV = nullptr;
-			const int dIdx = cfg_->distantDepthTargetIdx;
+			if (!depthProbed_) {
+				depthProbed_ = true;
+				const int sw = rd->renderWindow[0].windowWidth;
+				const int sh = rd->renderWindow[0].windowHeight;
+				int bestIdx = -1;
+				for (int i = 0; i < 13; ++i) {
+					const auto& dt = rd->depthStencilTargets[i];
+					if (!dt.texture) {
+						continue;
+					}
+					D3D11_TEXTURE2D_DESC td{};
+					dt.texture->GetDesc(&td);
+					const bool hasRO = dt.dsViewReadOnlyDepth[0] != nullptr;
+					const bool hasRW = dt.dsView[0] != nullptr;
+					REX::INFO("SGC [Renderer]: DST[{}] {}x{} fmt={} hasRO={} hasRW={}"sv,
+						i, td.Width, td.Height, static_cast<int>(td.Format), hasRO, hasRW);
+					if (bestIdx < 0 && hasRO && static_cast<int>(td.Width) == sw && static_cast<int>(td.Height) == sh) {
+						bestIdx = i;
+					}
+				}
+				if (bestIdx >= 0) {
+					resolvedDepthIdx_ = bestIdx;
+					REX::INFO("SGC [Renderer]: auto-selected DST[{}] for read-only scene depth ({}x{})"sv, bestIdx, sw, sh);
+				} else {
+					REX::WARN("SGC [Renderer]: no matching read-only DST found for {}x{}"sv, sw, sh);
+				}
+			}
+			const int dIdx = (resolvedDepthIdx_ >= 0) ? resolvedDepthIdx_ : cfg_->distantDepthTargetIdx;
 			if (dIdx >= 0 && dIdx < 13) {
 				depthDSV = rd->depthStencilTargets[dIdx].dsViewReadOnlyDepth[0];
 			}
@@ -566,6 +593,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 		Present_t realPresent_ = nullptr;
 		std::atomic<bool> hookInstalled_{ false };
 		bool resourcesReady_ = false;
+		bool depthProbed_ = false;
+		int resolvedDepthIdx_ = -1;
 		UINT tuftIndexCount_ = 0;
 		std::size_t instanceCap_ = 0;
 		std::chrono::steady_clock::time_point startTime_{};

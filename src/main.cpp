@@ -66,6 +66,11 @@ namespace
 
 	void PollResolvedSeasonGlobal()
 	{
+		if (g_cfg.ReloadIfChanged()) {
+			REX::INFO("SGC [Config]: hot-reloaded INI/MCM settings (render={}, workshop={}, margin={:.1f}, forceSeason={}, debugBands={})"sv,
+				g_cfg.distantRenderEnabled, g_cfg.workshopExclusion, g_cfg.workshopClearMargin, g_cfg.forceSeason, g_cfg.distantDebugBands);
+			RefreshSeasonGlobal(false);
+		}
 		if (!g_cfg.seasonsEnabled || !g_seasonGlobal) {
 			return;
 		}

@@ -64,6 +64,11 @@ namespace SGC
 			return std::filesystem::path("Data/F4SE/Plugins/SeasonGrassCache.ini");
 		}
 
+		static std::filesystem::path GetMcmSettingsPath()
+		{
+			return std::filesystem::path("Data/MCM/Settings/SeasonGrassCache.ini");
+		}
+
 		static std::filesystem::path GetRunMarkerPath()
 		{
 			return std::filesystem::path("Data/F4SE/Plugins/SeasonGrassCache.run");
@@ -146,10 +151,74 @@ namespace SGC
 			}
 		}
 
+		std::filesystem::file_time_type lastIniWrite_{};
+		std::filesystem::file_time_type lastMcmWrite_{};
+
+		void ApplyRuntimeOverlay(const std::filesystem::path& a_file)
+		{
+			std::error_code ec;
+			if (!std::filesystem::exists(a_file, ec)) {
+				return;
+			}
+			const std::wstring path = a_file.wstring();
+			distantEnabled = ReadBool(L"DistantGrass", L"Enabled", distantEnabled, path);
+			distantRenderEnabled = ReadBool(L"DistantGrass", L"RenderEnabled", distantRenderEnabled, path);
+			distantInnerRadius = ReadInt(L"DistantGrass", L"InnerRadius", distantInnerRadius, path);
+			distantOuterRadius = ReadInt(L"DistantGrass", L"OuterRadius", distantOuterRadius, path);
+			distantNearFadeStart = static_cast<float>(ReadDouble(L"DistantGrass", L"NearFadeStart", distantNearFadeStart, path));
+			distantNearFadeEnd = static_cast<float>(ReadDouble(L"DistantGrass", L"NearFadeEnd", distantNearFadeEnd, path));
+			distantFadeStart = static_cast<float>(ReadDouble(L"DistantGrass", L"FadeStart", distantFadeStart, path));
+			distantMaxDist = static_cast<float>(ReadDouble(L"DistantGrass", L"MaxDistance", distantMaxDist, path));
+			distantMaxActiveCells = static_cast<std::size_t>(ReadUInt(L"DistantGrass", L"MaxActiveCells", static_cast<std::uint32_t>(distantMaxActiveCells), path));
+			distantMaxInstances = static_cast<std::size_t>(ReadUInt(L"DistantGrass", L"MaxInstances", static_cast<std::uint32_t>(distantMaxInstances), path));
+			distantDepthTargetIdx = ReadInt(L"DistantGrass", L"DepthTargetIndex", distantDepthTargetIdx, path);
+			distantDebugBands = ReadInt(L"DistantGrass", L"DebugBands", distantDebugBands, path);
+			workshopExclusion = ReadBool(L"DistantGrass", L"WorkshopExclusion", workshopExclusion, path);
+			workshopClearMargin = static_cast<float>(ReadDouble(L"DistantGrass", L"WorkshopClearMargin", workshopClearMargin, path));
+			logRewrites = ReadBool(L"Seasons", L"LogRewrites", logRewrites, path);
+			const bool forceOn = ReadBool(L"Seasons", L"ForceSeasonEnabled", forceSeason >= 0, path);
+			if (forceOn) {
+				forceSeason = ReadInt(L"Seasons", L"ForceSeason", forceSeason >= 0 ? forceSeason : 3, path);
+			} else {
+				forceSeason = -1;
+			}
+		}
+
+		// Returns true if either SeasonGrassCache.ini or MCM settings changed and was hot-reloaded.
+		bool ReloadIfChanged()
+		{
+			std::error_code ec;
+			bool changed = false;
+			const auto iniPath = GetIniPath();
+			const auto mcmPath = GetMcmSettingsPath();
+			if (std::filesystem::exists(iniPath, ec)) {
+				const auto t = std::filesystem::last_write_time(iniPath, ec);
+				if (!ec && t != lastIniWrite_) {
+					lastIniWrite_ = t;
+					changed = true;
+				}
+			}
+			if (std::filesystem::exists(mcmPath, ec)) {
+				const auto t = std::filesystem::last_write_time(mcmPath, ec);
+				if (!ec && t != lastMcmWrite_) {
+					lastMcmWrite_ = t;
+					changed = true;
+				}
+			}
+			if (!changed) {
+				return false;
+			}
+			ApplyRuntimeOverlay(iniPath);
+			ApplyRuntimeOverlay(mcmPath);
+			return true;
+		}
+
 		void Load()
 		{
+			std::error_code ec;
 			const std::wstring path = GetIniPath().wstring();
-			if (std::filesystem::exists(GetIniPath())) {
+			if (std::filesystem::exists(GetIniPath(), ec)) {
+				lastIniWrite_ = std::filesystem::last_write_time(GetIniPath(), ec);
 				seasonsEnabled = ReadBool(L"Seasons", L"Enabled", true, path);
 				fallbackToRoot = ReadBool(L"Seasons", L"FallbackToRoot", true, path);
 				logRewrites = ReadBool(L"Seasons", L"LogRewrites", false, path);
@@ -175,20 +244,11 @@ namespace SGC
 				maxMemoryGB = ReadDouble(L"Precache", L"MaxMemoryGB", 18.0, path);
 				maxStopsPerSession = ReadUInt(L"Precache", L"MaxStopsPerSession", 40, path);
 
-				distantEnabled = ReadBool(L"DistantGrass", L"Enabled", true, path);
-				distantRenderEnabled = ReadBool(L"DistantGrass", L"RenderEnabled", false, path);
-				distantInnerRadius = ReadInt(L"DistantGrass", L"InnerRadius", -1, path);
-				distantOuterRadius = ReadInt(L"DistantGrass", L"OuterRadius", 4, path);
-				distantNearFadeStart = static_cast<float>(ReadDouble(L"DistantGrass", L"NearFadeStart", 3500.0, path));
-				distantNearFadeEnd = static_cast<float>(ReadDouble(L"DistantGrass", L"NearFadeEnd", 6500.0, path));
-				distantFadeStart = static_cast<float>(ReadDouble(L"DistantGrass", L"FadeStart", 12000.0, path));
-				distantMaxDist = static_cast<float>(ReadDouble(L"DistantGrass", L"MaxDistance", 18432.0, path));
-				distantMaxActiveCells = static_cast<std::size_t>(ReadUInt(L"DistantGrass", L"MaxActiveCells", 81, path));
-				distantMaxInstances = static_cast<std::size_t>(ReadUInt(L"DistantGrass", L"MaxInstances", 250000, path));
-				distantDepthTargetIdx = ReadInt(L"DistantGrass", L"DepthTargetIndex", 0, path);
-				distantDebugBands = ReadInt(L"DistantGrass", L"DebugBands", 0, path);
-				workshopExclusion = ReadBool(L"DistantGrass", L"WorkshopExclusion", true, path);
-				workshopClearMargin = static_cast<float>(ReadDouble(L"DistantGrass", L"WorkshopClearMargin", 12.0, path));
+				ApplyRuntimeOverlay(GetIniPath());
+			}
+			if (std::filesystem::exists(GetMcmSettingsPath(), ec)) {
+				lastMcmWrite_ = std::filesystem::last_write_time(GetMcmSettingsPath(), ec);
+				ApplyRuntimeOverlay(GetMcmSettingsPath());
 			}
 
 			// NGIO-style marker file overrides Enabled=0 when launched from MO2 plugin

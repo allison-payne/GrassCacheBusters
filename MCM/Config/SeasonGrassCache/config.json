@@ -1,0 +1,157 @@
+{
+  "modName": "SeasonGrassCache",
+  "displayName": "Grass Cache Busters",
+  "minMcmVersion": 1,
+  "pluginRequirements": [],
+  "content": [
+    {
+      "text": "Distant Grass Renderer",
+      "type": "section"
+    },
+    {
+      "id": "Enabled:DistantGrass",
+      "text": "Enable Outer-Ring Streamer",
+      "type": "switcher",
+      "help": "Streams cached .gid grass cells beyond Fallout 4's native near-field grass radius.",
+      "valueOptions": {
+        "sourceType": "ModSettingBool"
+      }
+    },
+    {
+      "id": "RenderEnabled:DistantGrass",
+      "text": "Enable D3D11 Distant Grass LOD",
+      "type": "switcher",
+      "help": "Draws distant grass directly in the pre-forward HDR pass with native hair, water, fog, and upscaler compositing.",
+      "valueOptions": {
+        "sourceType": "ModSettingBool"
+      }
+    },
+    {
+      "id": "NearFadeStart:DistantGrass",
+      "text": "Near Fade Start",
+      "type": "slider",
+      "help": "Distance (world units) where distant grass begins fading in behind near-field grass.",
+      "valueOptions": {
+        "min": 1000,
+        "max": 8000,
+        "step": 250,
+        "sourceType": "ModSettingInt"
+      }
+    },
+    {
+      "id": "NearFadeEnd:DistantGrass",
+      "text": "Near Fade End",
+      "type": "slider",
+      "help": "Distance (world units) where distant grass reaches full opacity.",
+      "valueOptions": {
+        "min": 2500,
+        "max": 12000,
+        "step": 250,
+        "sourceType": "ModSettingInt"
+      }
+    },
+    {
+      "id": "FadeStart:DistantGrass",
+      "text": "Far Fade Start",
+      "type": "slider",
+      "help": "Distance (world units) where distant grass begins fading toward the horizon.",
+      "valueOptions": {
+        "min": 6000,
+        "max": 18000,
+        "step": 500,
+        "sourceType": "ModSettingInt"
+      }
+    },
+    {
+      "id": "MaxDistance:DistantGrass",
+      "text": "Max Draw Distance",
+      "type": "slider",
+      "help": "Maximum draw distance (world units) for distant grass instances.",
+      "valueOptions": {
+        "min": 8000,
+        "max": 24000,
+        "step": 512,
+        "sourceType": "ModSettingInt"
+      }
+    },
+    {
+      "id": "MaxInstances:DistantGrass",
+      "text": "Max Drawn Instances",
+      "type": "slider",
+      "help": "Cap on total distant grass instances submitted per frame.",
+      "valueOptions": {
+        "min": 25000,
+        "max": 250000,
+        "step": 5000,
+        "sourceType": "ModSettingInt"
+      }
+    },
+    {
+      "id": "DebugBands:DistantGrass",
+      "text": "Debug Visualization",
+      "type": "stepper",
+      "help": "0 = Normal rendering, 1 = RGB distance bands (Red/Green/Blue), 2 = DST[3] depth heatmap.",
+      "valueOptions": {
+        "options": ["Off", "Distance Bands (RGB)", "Depth Heatmap"],
+        "sourceType": "ModSettingInt"
+      }
+    },
+    {
+      "text": "Workshop Exclusion",
+      "type": "section"
+    },
+    {
+      "id": "WorkshopExclusion:DistantGrass",
+      "text": "Enable Workshop Exclusion",
+      "type": "switcher",
+      "help": "Automatically hides distant grass underneath newly placed/moved workshop objects and restores it when scrapped.",
+      "valueOptions": {
+        "sourceType": "ModSettingBool"
+      }
+    },
+    {
+      "id": "WorkshopClearMargin:DistantGrass",
+      "text": "Clearance Margin",
+      "type": "slider",
+      "help": "Extra padding (world units) around placed workshop objects.",
+      "valueOptions": {
+        "min": 0,
+        "max": 64,
+        "step": 2,
+        "sourceType": "ModSettingFloat"
+      }
+    },
+    {
+      "text": "Seasonal Routing",
+      "type": "section"
+    },
+    {
+      "id": "ForceSeasonEnabled:Seasons",
+      "text": "Override Active Season",
+      "type": "switcher",
+      "help": "When off, follows Seasons Change global automatically. When on, forces the season selected below.",
+      "valueOptions": {
+        "sourceType": "ModSettingBool"
+      }
+    },
+    {
+      "id": "ForceSeason:Seasons",
+      "text": "Forced Season",
+      "type": "stepper",
+      "help": "Active season when Override Active Season is enabled.",
+      "valueOptions": {
+        "options": ["Winter", "Spring", "Summer", "Autumn"],
+        "sourceType": "ModSettingInt"
+      }
+    },
+    {
+      "id": "LogRewrites:Seasons",
+      "text": "Log Path Rewrites",
+      "type": "switcher",
+      "help": "Logs .gid path redirections and misses to SeasonGrassCache.log (for troubleshooting).",
+      "valueOptions": {
+        "sourceType": "ModSettingBool"
+      }
+    }
+  ]
+}

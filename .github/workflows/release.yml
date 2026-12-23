@@ -57,11 +57,12 @@ jobs:
           $tag = "${{ steps.meta.outputs.tag }}"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
 
-          # Module 1: F4SE Season Router + Ring Streamer
+          # Module 1: F4SE Season Router + Ring Streamer + MCM Config
           $m1 = "dist/_m1"
-          New-Item -ItemType Directory -Force -Path "$m1/F4SE/Plugins" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$m1/F4SE/Plugins", "$m1/MCM/Config/SeasonGrassCache" | Out-Null
           Copy-Item "build/windows/x64/release/SeasonGrassCache.dll" "$m1/F4SE/Plugins/"
           Copy-Item "SeasonGrassCache.ini" "$m1/F4SE/Plugins/"
+          Copy-Item "MCM/Config/SeasonGrassCache/*" "$m1/MCM/Config/SeasonGrassCache/"
           Compress-Archive -Path "$m1/*" -DestinationPath "dist/SeasonGrassCache-F4SE-$tag.zip" -Force
 
           # Module 2: Grass Cache Busters (MO2 Plugin + Standalone CLI)

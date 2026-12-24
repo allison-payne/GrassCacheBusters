@@ -39,7 +39,7 @@
 #undef far
 #endif
 
-namespace SGC::DistantRenderer
+namespace SGC::GrassRenderer
 {
 	using Microsoft::WRL::ComPtr;
 	using Present_t = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
@@ -139,16 +139,27 @@ struct VSIn
 
 struct PSIn
 {
-    float4 pos  : SV_POSITION;
-    float2 uv   : TEXCOORD0;
-    float  fade : TEXCOORD1;
-    float  dist : TEXCOORD2;
+    float4 pos     : SV_POSITION;
+    float2 uv      : TEXCOORD0;
+    float  fade    : TEXCOORD1;
+    float  dist    : TEXCOORD2;
+    float3 wpos    : TEXCOORD3;
+    float  tintVar : TEXCOORD4;
 };
+
+float InstanceHash(float2 p)
+{
+    float h = sin(dot(p, float2(12.9898, 78.233))) * 43758.5453;
+    return frac(h) * 2.0 - 1.0; // -1..+1
+}
 
 PSIn VSMain(VSIn input)
 {
     PSIn o;
     float3 localPos = input.pos;
+    float3 instOrigin = float3(input.row0.w, input.row1.w, input.row2.w);
+    float instDist = length(instOrigin - gEyePos);
+
     // Height-weighted rolling wind waves: roots (z=0) stay glued to the ground with zero stretching.
     float tipWeight = saturate(localPos.z / 48.0);
     float gust = 0.50 + 0.50 * sin(gTime * 0.58 + input.row0.w * 0.0018 + input.row1.w * 0.0021);
@@ -164,8 +175,8 @@ PSIn VSMain(VSIn input)
     worldPos.y = dot(input.row1, lp);
     worldPos.z = dot(input.row2, lp);
 
-    // Reactive GPU grass bending: part blades radially away from player + nearest 5 actors/companions.
-    if (tipWeight > 0.001)
+    // Tier 0 reactive GPU grass bending (only near the player/actors to keep mid/far ultra-fast).
+    if (tipWeight > 0.001 && instDist < 1400.0)
     {
         float2 push = float2(0.0, 0.0);
         float flatten = 0.0;
@@ -194,6 +205,8 @@ PSIn VSMain(VSIn input)
     o.uv = input.uv;
     o.fade = input.meta.y;
     o.dist = length(worldPos - gEyePos);
+    o.wpos = worldPos;
+    o.tintVar = InstanceHash(instOrigin.xy * 0.031);
     return o;
 }
 
@@ -268,24 +281,55 @@ float4 PSMain(PSIn input) : SV_TARGET
             discard;
         float3 baseCol = lerp(tex.rgb, pow(max(tex.rgb, 0.0), 2.2), isLinearHDR);
         float3 fogLinear = lerp(fogCol, pow(max(fogCol, 0.0), 2.2), isLinearHDR);
+        float userMult = max(gReact.w, 0.05);
+        float tipMask = saturate(input.uv.y);
         float3 col;
+
+        // 3-tier LOD shading (zero extra draw calls, branched cleanly on input.dist):
+        //   Tier 0 (Near:  0..2500u)  -> full wrapped sun + subsurface translucency + tint variance + AO + Pip-Boy
+        //   Tier 1 (Mid:   2500..8000u)-> wrapped sun + ambient + tint variance + AO
+        //   Tier 2 (Far:   8000..18432u)-> ultra-fast diffuse + live sky haze dissolve
+        bool isNear = (input.dist < 2500.0);
+        bool isMid  = (!isNear && input.dist < 8000.0);
+        float3 varTint = (isNear || isMid)
+            ? float3(1.0 + input.tintVar * 0.09, 1.0 + input.tintVar * 0.05, 1.0 - input.tintVar * 0.07)
+            : float3(1.0, 1.0, 1.0);
+        baseCol *= varTint;
+
         if (gBackend.x > 0.5)
         {
             // Live FO4 Community Shaders SharedData (b5): matches dust storms, radstorms, fog, sunrise, and midnight!
             float3 amb = max(float3(cs_AmbientSHR.x, cs_AmbientSHG.x, cs_AmbientSHB.x) * 0.28209479, 0.0);
-            float3 dir = max(cs_DirLightColor.rgb, 0.0) * 0.55;
-            float3 liveLight = amb + dir;
+            float3 dirCol = max(cs_DirLightColor.rgb, 0.0);
             float expScale = clamp(cs_PreExposure > 0.001 ? cs_PreExposure : 1.0, 0.5, 4.0);
-            float userMult = max(gReact.w, 0.05);
-            // Soft sanity blend so if a pass clears b5 to black, grass never vanishes.
-            float lightLum = dot(liveLight, float3(0.2126, 0.7152, 0.0722));
+            float lightLum = dot(amb + dirCol, float3(0.2126, 0.7152, 0.0722));
             if (lightLum > 0.0005)
             {
-                // Keep base AO gentle so sunset/twilight stays rich rather than crushing to black.
-                float bladeAO = lerp(0.44, 1.0, saturate(input.uv.y));
-                float3 fogHaze = max(amb, liveLight * 0.65) * expScale * 0.85 * userMult;
-                col = baseCol * liveLight * bladeAO * expScale * 1.85 * userMult;
-                col = lerp(col, fogHaze, fogFactor * 0.70);
+                if (isNear || isMid)
+                {
+                    float3 L = normalize(cs_DirLightDirection.xyz + float3(0.0, 0.0, 0.0001));
+                    float ndl = saturate(dot(float3(0.0, 0.0, 1.0), L) * 0.55 + 0.45);
+                    float3 liveLight = amb + dirCol * (0.55 * ndl + 0.15);
+                    float bladeAO = lerp(0.42, 1.0, tipMask);
+                    col = baseCol * liveLight * bladeAO * expScale * 1.85 * userMult;
+                    if (isNear)
+                    {
+                        // Subsurface translucency: warm backlit glow when looking toward the sun.
+                        float3 V = normalize(gEyePos - input.wpos);
+                        float sss = pow(saturate(dot(-V, L)), 3.0) * tipMask;
+                        col += baseCol * dirCol * (sss * 0.75 * expScale * userMult);
+                    }
+                    float3 fogHaze = max(amb, liveLight * 0.65) * expScale * 0.85 * userMult;
+                    col = lerp(col, fogHaze, fogFactor * 0.70);
+                }
+                else
+                {
+                    // Tier 2 (Far): ultra-fast ambient + directional DC term straight into sky haze.
+                    float3 fastLight = amb + dirCol * 0.45;
+                    float3 fogHaze = max(amb, fastLight * 0.65) * expScale * 0.85 * userMult;
+                    col = baseCol * fastLight * expScale * 1.45 * userMult;
+                    col = lerp(col, fogHaze, fogFactor * 0.78);
+                }
             }
             else
             {
@@ -297,12 +341,12 @@ float4 PSMain(PSIn input) : SV_TARGET
         else
         {
             // Vanilla / ENB fallback: analytical time-of-day sun tint + user fHdrBrightness slider.
-            float hdrScale = lerp(0.85, 0.22, isLinearHDR) * max(gReact.w, 0.05);
-            col = baseCol * hdrScale * tipShade * ambient * sunTint;
-            col = lerp(col, fogLinear * lerp(1.0, 0.14, isLinearHDR) * ambient * sunTint * max(gReact.w, 0.05), fogFactor * 0.65);
+            float hdrScale = lerp(0.85, 0.22, isLinearHDR) * userMult;
+            col = baseCol * hdrScale * (isNear || isMid ? lerp(0.42, 1.0, tipMask) : tipShade) * ambient * sunTint;
+            col = lerp(col, fogLinear * lerp(1.0, 0.14, isLinearHDR) * ambient * sunTint * userMult, fogFactor * 0.65);
         }
-        // Real-time Pip-Boy flashlight bounce around the player when toggled on.
-        if (gBackend.z > 0.5 && input.dist < 700.0)
+        // Real-time Pip-Boy flashlight bounce (Tier 0 Near only).
+        if (isNear && gBackend.z > 0.5 && input.dist < 700.0)
         {
             float pipFalloff = saturate(1.0 - input.dist / 700.0);
             pipFalloff = pipFalloff * pipFalloff;

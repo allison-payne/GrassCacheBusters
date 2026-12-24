@@ -216,6 +216,12 @@ class LoadOrder:
                 full_idx += 1
             self.plugin_slot[pname.lower()] = slot
             self.plugins.append((pname, p, is_esl, slot))
+        if "fallout4.esm" not in self.plugin_slot:
+            print(
+                f"[WARN] Fallout4.esm not found in data_root='{self.data_root}'! "
+                "Pass --data-dir pointing to your Fallout 4\\Data folder.",
+                flush=True,
+            )
 
     def resolve_formid(self, plugin_lower: str, raw_fid: int) -> int:
         if raw_fid == 0:

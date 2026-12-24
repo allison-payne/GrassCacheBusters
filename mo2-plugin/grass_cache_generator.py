@@ -368,6 +368,18 @@ class GrassCacheDialog(QDialog):
             "--min-grass-size", str(self.spin_min_grass.value()),
             "--density-mult", f"{self.slider_density.value() / 100.0:.2f}",
         ]
+        try:
+            mods_path = self._organizer.modsPath()
+            if mods_path:
+                cmd.extend(["--mods-root", str(mods_path)])
+        except Exception:
+            pass
+        try:
+            data_dir = self._organizer.managedGame().dataDirectory().absolutePath()
+            if data_dir:
+                cmd.extend(["--data-dir", str(data_dir)])
+        except Exception:
+            pass
         if self.chk_skip_existing.isChecked():
             cmd.append("--skip-existing")
         self.lbl_status.setText(f"scanning | {self._current_season} | (0/0) | written=0")

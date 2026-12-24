@@ -135,7 +135,7 @@ namespace
 	}
 }
 
-WIO_PLUGIN_VERSION("SeasonGrassCache", "Allison Payne", 0, 3, 0);
+WIO_PLUGIN_VERSION("SeasonGrassCache", "Allison Payne", 2, 0, 0);
 
 F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 {

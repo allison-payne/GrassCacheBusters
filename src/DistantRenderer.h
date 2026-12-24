@@ -194,7 +194,7 @@ float4 PSMain(PSIn input) : SV_TARGET
         // Linear HDR pre-tonemap reflectance is ~0.22x of raw sRGB-to-linear albedo (FO4 auto-exposure amplifies dark scenes).
         float hdrScale = lerp(0.85, 0.22, isLinearHDR);
         float3 col = baseCol * hdrScale * tipShade * ambient * twilightTint;
-        col = lerp(col, fogLinear * lerp(1.0, 0.34, isLinearHDR), fogFactor * 0.35);
+        col = lerp(col, fogLinear * lerp(1.0, 0.14, isLinearHDR) * ambient * twilightTint, fogFactor * 0.35);
         return float4(col, alpha * lerp(1.0, 0.80, fogFactor));
     }
 

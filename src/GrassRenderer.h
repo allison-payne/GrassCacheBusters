@@ -331,10 +331,10 @@ float4 PSMain(PSIn input) : SV_TARGET
                 }
                 else
                 {
-                    // Tier 2 (Far): ultra-fast ambient + directional DC term straight into sky haze.
-                    float3 fastLight = amb + dirCol * 0.50;
+                    // Tier 2 (Far): match Tier 0/1 brightness at the 8,000u seam so sunlit ridges never step darker.
+                    float3 fastLight = amb + dirCol * 0.62;
                     float3 fogHaze = max(amb, fastLight * 0.70) * expScale * 0.90 * tierMult;
-                    col = baseCol * fastLight * expScale * 1.50 * tierMult;
+                    col = baseCol * fastLight * expScale * 1.85 * tierMult;
                     col = lerp(col, fogHaze, fogFactor * min(fogBlend * 1.08, 1.0));
                 }
             }

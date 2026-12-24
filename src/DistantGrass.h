@@ -350,7 +350,18 @@ namespace SGC::DistantGrass
 						}
 						auto& batch = a_outBatches[it->second];
 
+						const float density = g_cfg_ ? std::clamp(g_cfg_->grassDensity, 0.05f, 1.0f) : 1.0f;
 						for (const auto& inst : quad.instances) {
+							if (density < 0.999f) {
+								// Deterministic spatial hash so thinning never flickers or pops as the player moves.
+								const std::uint32_t hx = static_cast<std::uint32_t>(static_cast<std::int32_t>(inst.wx * 0.5f));
+								const std::uint32_t hy = static_cast<std::uint32_t>(static_cast<std::int32_t>(inst.wy * 0.5f));
+								std::uint32_t h = hx * 0x9E3779B1u ^ hy * 0x85EBCA77u;
+								h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;
+								if (static_cast<float>(h & 0xFFFFu) / 65535.0f > density) {
+									continue;
+								}
+							}
 							const float ix = inst.wx - a_eyePos.x;
 							const float iy = inst.wy - a_eyePos.y;
 							const float dSq = ix * ix + iy * iy;

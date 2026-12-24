@@ -113,11 +113,12 @@ PSIn VSMain(VSIn input)
     float3 localPos = input.pos;
     // Height-weighted rolling wind waves: roots (z=0) stay glued to the ground with zero stretching.
     float tipWeight = saturate(localPos.z / 48.0);
-    float gust = 0.55 + 0.45 * sin(gTime * 0.42 + input.row0.w * 0.0018 + input.row1.w * 0.0021);
-    float swayX = sin(gTime * 1.35 + input.row0.w * 0.013 + input.row1.w * 0.017) * 2.8 * gust * gReact.z * tipWeight;
-    float swayY = cos(gTime * 1.05 + input.row0.w * 0.011 - input.row1.w * 0.015) * 1.6 * gust * gReact.z * tipWeight;
+    float gust = 0.50 + 0.50 * sin(gTime * 0.58 + input.row0.w * 0.0018 + input.row1.w * 0.0021);
+    float swayX = sin(gTime * 1.85 + input.row0.w * 0.013 + input.row1.w * 0.017) * 5.5 * gust * gReact.z * tipWeight;
+    float swayY = cos(gTime * 1.45 + input.row0.w * 0.011 - input.row1.w * 0.015) * 3.2 * gust * gReact.z * tipWeight;
     localPos.x += swayX;
     localPos.y += swayY;
+    localPos.z -= (abs(swayX) + abs(swayY)) * 0.14 * tipWeight;
 
     float4 lp = float4(localPos, 1.0);
     float3 worldPos;
@@ -833,8 +834,10 @@ float4 PSMain(PSIn input) : SV_TARGET
 					return t * t * (3.0f - 2.0f * t);
 				};
 				const float dawn = smoothstep(6.0f, 9.5f, hr);
-				const float dusk = 1.0f - smoothstep(16.0f, 19.0f, hr);
-				ambient = 0.03f + 0.97f * std::min(dawn, dusk);
+				const float dusk = 1.0f - smoothstep(15.5f, 18.0f, hr);
+				const float linearAmb = std::min(dawn, dusk);
+				// Steeper sunset curve so distant grass settles naturally into blue-hour shadow.
+				ambient = 0.03f + 0.97f * std::pow(linearAmb, 1.6f);
 			}
 			cb.depthInfo[0] = depthW_;
 			cb.depthInfo[1] = depthH_;

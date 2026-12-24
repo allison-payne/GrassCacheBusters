@@ -64,7 +64,8 @@ namespace SGC
 		float       bendStrength = 62.0f;
 		float       bendFlatten = 30.0f;
 		float       windStrength = 3.0f;
-		float       hdrBrightness = 1.0f;
+		float       hdrBrightness = 0.70f;
+		float       grassDensity = 1.0f;
 
 		static std::filesystem::path GetIniPath()
 		{
@@ -186,6 +187,7 @@ namespace SGC
 				bendFlatten = static_cast<float>(ReadDouble(L"DistantGrass", L"fBendFlatten", bendFlatten, path));
 				windStrength = static_cast<float>(ReadDouble(L"DistantGrass", L"fWindStrength", windStrength, path));
 				hdrBrightness = static_cast<float>(ReadDouble(L"DistantGrass", L"fHdrBrightness", hdrBrightness, path));
+				grassDensity = static_cast<float>(ReadDouble(L"DistantGrass", L"fGrassDensity", grassDensity, path));
 				logRewrites = ReadBool(L"Seasons", L"bLogRewrites", logRewrites, path);
 				const bool forceOn = ReadBool(L"Seasons", L"bForceSeasonEnabled", forceSeason >= 0, path);
 				if (forceOn) {
@@ -216,6 +218,7 @@ namespace SGC
 			bendFlatten = static_cast<float>(ReadDouble(L"DistantGrass", L"BendFlatten", bendFlatten, path));
 			windStrength = static_cast<float>(ReadDouble(L"DistantGrass", L"WindStrength", windStrength, path));
 			hdrBrightness = static_cast<float>(ReadDouble(L"DistantGrass", L"HdrBrightness", hdrBrightness, path));
+			grassDensity = static_cast<float>(ReadDouble(L"DistantGrass", L"GrassDensity", grassDensity, path));
 			logRewrites = ReadBool(L"Seasons", L"LogRewrites", logRewrites, path);
 			const bool forceOn = ReadBool(L"Seasons", L"ForceSeasonEnabled", forceSeason >= 0, path);
 			if (forceOn) {

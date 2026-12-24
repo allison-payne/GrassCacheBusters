@@ -149,11 +149,23 @@
       "id": "fWindStrength:DistantGrass",
       "text": "Wind Wave Strength",
       "type": "slider",
-      "help": "Multiplier for rolling wind waves across grass fields (0 = still, 1 = natural breeze, 3 = stormy).",
+      "help": "Multiplier for rolling wind waves across grass fields (0 = still, 1 = gentle breeze, 3 = lively, 4 = stormy).",
       "valueOptions": {
         "min": 0,
-        "max": 3,
+        "max": 4,
         "step": 0.1,
+        "sourceType": "ModSettingFloat"
+      }
+    },
+    {
+      "id": "fHdrBrightness:DistantGrass",
+      "text": "HDR Grass Brightness",
+      "type": "slider",
+      "help": "Multiplier for grass brightness in the pre-forward HDR pass (tune for your ENB / lighting / weather mod).",
+      "valueOptions": {
+        "min": 0.4,
+        "max": 2.0,
+        "step": 0.05,
         "sourceType": "ModSettingFloat"
       }
     },

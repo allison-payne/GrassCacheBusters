@@ -54,7 +54,7 @@ struct alignas(16) FrameCB
 		float screenInfo[4]{ 1920.0f, 1080.0f, 0.0f, 0.0f };  // xy = backbuffer w,h; z = useDepthSRV (1/0); w = useDiffuseTex
 		float depthInfo[4]{ 1920.0f, 1080.0f, 0.0f, 0.0f };   // xy = depthSRV w,h; z = debugBands; w = ambient
 		float actors[6][4]{};                                  // xyz = foot worldPos, w = bend radius (0 = unused)
-		float reactParams[4]{ 26.0f, 14.0f, 1.0f, 0.0f };      // x = bendStrength, y = bendFlatten, z = windStrength
+		float reactParams[4]{ 62.0f, 30.0f, 3.0f, 1.0f };      // x = bendStrength, y = bendFlatten, z = windStrength, w = hdrBrightness
 	};
 
 	struct TuftVertex
@@ -81,7 +81,7 @@ cbuffer FrameCB : register(b0)
     float4 gScreenInfo; // xy = backbuffer w,h, z = useDepthSRV, w = useDiffuseTex
     float4 gDepthInfo;  // xy = depthSRV w,h, z = debugBands, w = ambient
     float4 gActors[6];  // xyz = foot worldPos, w = bend radius (0 = unused)
-    float4 gReact;      // x = bendStrength, y = bendFlatten, z = windStrength
+    float4 gReact;      // x = bendStrength, y = bendFlatten, z = windStrength, w = hdrBrightness
 };
 
 Texture2D<float>  gSceneDepth : register(t0);
@@ -215,8 +215,11 @@ float4 PSMain(PSIn input) : SV_TARGET
     float3 fogCol = lerp(nightFog, dayFog, smoothstep(0.04, 0.80, ambient));
     float tipShade = lerp(0.28, 0.82, saturate(input.uv.y));
     float isLinearHDR = (gScreenInfo.z < 0.5) ? 1.0 : 0.0;
-    // Cool twilight tint at low ambient so grass sinks naturally into dusk/night shadows instead of glowing beige.
-    float3 twilightTint = lerp(float3(0.55, 0.64, 0.86), float3(1.0, 1.0, 1.0), smoothstep(0.12, 0.65, ambient));
+    // Time-of-day sun tint: cool slate-blue at night/dusk, warm golden kiss during twilight/low sun, neutral midday.
+    float twilight = smoothstep(0.08, 0.45, ambient) * (1.0 - smoothstep(0.50, 0.92, ambient));
+    float3 nightTint = float3(0.55, 0.64, 0.86);
+    float3 goldenTint = lerp(float3(1.0, 1.0, 1.0), float3(1.12, 0.90, 0.72), twilight * 0.65);
+    float3 sunTint = lerp(nightTint, goldenTint, smoothstep(0.12, 0.65, ambient));
 
     if (gScreenInfo.w > 0.5)
     {
@@ -227,9 +230,9 @@ float4 PSMain(PSIn input) : SV_TARGET
         float3 baseCol = lerp(tex.rgb, pow(max(tex.rgb, 0.0), 2.2), isLinearHDR);
         float3 fogLinear = lerp(fogCol, pow(max(fogCol, 0.0), 2.2), isLinearHDR);
         // Linear HDR pre-tonemap reflectance is ~0.22x of raw sRGB-to-linear albedo (FO4 auto-exposure amplifies dark scenes).
-        float hdrScale = lerp(0.85, 0.22, isLinearHDR);
-        float3 col = baseCol * hdrScale * tipShade * ambient * twilightTint;
-        col = lerp(col, fogLinear * lerp(1.0, 0.14, isLinearHDR) * ambient * twilightTint, fogFactor * 0.35);
+        float hdrScale = lerp(0.85, 0.22, isLinearHDR) * max(gReact.w, 0.05);
+        float3 col = baseCol * hdrScale * tipShade * ambient * sunTint;
+        col = lerp(col, fogLinear * lerp(1.0, 0.14, isLinearHDR) * ambient * sunTint * max(gReact.w, 0.05), fogFactor * 0.35);
         return float4(col, alpha * lerp(1.0, 0.80, fogFactor));
     }
 
@@ -724,8 +727,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ID3D11ShaderResourceView* depthSRV = nullptr;
 			ID3D11DepthStencilView* depthDSV = nullptr;
 			++frameCounter_;
-			// Probe as soon as Fallout 4's main scene depth buffer is live (frame 2+, retrying gently if still empty).
-			if (!depthProbed_ && frameCounter_ >= 2 && (frameCounter_ == 2 || (frameCounter_ % 10) == 0)) {
+			// Probe on frame 1 (retrying every 10 frames only if DST[3] is not yet live) to cut post-load pop-in.
+			if (!depthProbed_ && (frameCounter_ == 1 || (frameCounter_ % 10) == 0)) {
 			// Only mark depthProbed_ when we actually found a live scene depth buffer (avoids 2s startup delay).
 				const int sw = rd->renderWindow[0].windowWidth;
 				const int sh = rd->renderWindow[0].windowHeight;
@@ -841,7 +844,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 			cb.reactParams[0] = cfg_->reactiveBend ? cfg_->bendStrength : 0.0f;
 			cb.reactParams[1] = cfg_->reactiveBend ? cfg_->bendFlatten : 0.0f;
 			cb.reactParams[2] = std::max(0.0f, cfg_->windStrength);
-			cb.reactParams[3] = 0.0f;
+			cb.reactParams[3] = std::clamp(cfg_->hdrBrightness, 0.2f, 2.5f);
 
 			// Populate player + up to 5 closest nearby actors for reactive GPU grass bending (zero CPU per-grass cost).
 			if (cfg_->reactiveBend) {

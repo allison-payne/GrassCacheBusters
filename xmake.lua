@@ -2,7 +2,7 @@ local commonlib_dir = os.getenv("COMMONLIBF4RD_DIR") or "../TimeScaleGuard/lib/c
 includes(commonlib_dir)
 
 set_project("SeasonGrassCache")
-set_version("2.0.0")
+set_version("2.1.0")
 set_license("MIT")
 
 add_requires("zlib", "lz4")

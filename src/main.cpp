@@ -40,10 +40,11 @@ namespace
 					g_cfg.seasonPlugin, g_cfg.seasonGlobalFormID, g_seasonGlobal->value, static_cast<float>(g_cfg.forceSeason));
 				g_seasonGlobal->value = static_cast<float>(g_cfg.forceSeason);
 			}
-			SGC::SeasonRouter::g_activeSeason.store(g_cfg.forceSeason, std::memory_order_release);
-			if (a_logAlways) {
-				REX::INFO("SGC [Seasons]: active season (FORCED) -> {} (index={})"sv,
-					SGC::SeasonRouter::GetActiveSeasonName(), g_cfg.forceSeason);
+			const int prev = SGC::SeasonRouter::g_activeSeason.exchange(g_cfg.forceSeason, std::memory_order_acq_rel);
+			if (prev != g_cfg.forceSeason || a_logAlways) {
+				SGC::DistantGrass::RingManager::GetSingleton().NotifySeasonChanged();
+				REX::INFO("SGC [Seasons]: active season (FORCED) -> {} (index={}, prev={})"sv,
+					SGC::SeasonRouter::GetActiveSeasonName(), g_cfg.forceSeason, prev);
 			}
 			return;
 		}

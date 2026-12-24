@@ -409,10 +409,8 @@ namespace SGC::DistantGrass
 				if (!g_cfg_) {
 					continue;
 				}
-				if ((++tick % 5) == 0 && g_cfg_->ReloadIfChanged()) {
-					REX::INFO("SGC [Config]: hot-reloaded INI/MCM (render={}, near={:.0f}..{:.0f}, workshop={}, margin={:.1f}, forceSeason={}, debugBands={})"sv,
-						g_cfg_->distantRenderEnabled, g_cfg_->distantNearFadeStart, g_cfg_->distantNearFadeEnd,
-						g_cfg_->workshopExclusion, g_cfg_->workshopClearMargin, g_cfg_->forceSeason, g_cfg_->distantDebugBands);
+				if ((++tick % 5) == 0 && SeasonRouter::g_seasonRefreshFn) {
+					SeasonRouter::g_seasonRefreshFn();
 				}
 				if (!g_cfg_->distantEnabled) {
 					continue;

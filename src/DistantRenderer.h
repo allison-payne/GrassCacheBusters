@@ -178,8 +178,10 @@ float4 PSMain(PSIn input) : SV_TARGET
     float3 dayFog = lerp(float3(0.54, 0.60, 0.64), gTint.rgb * 0.72 + float3(0.24, 0.27, 0.30), 0.30);
     float3 nightFog = float3(0.02, 0.03, 0.05);
     float3 fogCol = lerp(nightFog, dayFog, smoothstep(0.04, 0.80, ambient));
-    float tipShade = lerp(0.46, 0.86, saturate(input.uv.y));
+    float tipShade = lerp(0.28, 0.82, saturate(input.uv.y));
     float isLinearHDR = (gScreenInfo.z < 0.5) ? 1.0 : 0.0;
+    // Cool twilight tint at low ambient so grass sinks naturally into dusk/night shadows instead of glowing beige.
+    float3 twilightTint = lerp(float3(0.55, 0.64, 0.86), float3(1.0, 1.0, 1.0), smoothstep(0.12, 0.65, ambient));
 
     if (gScreenInfo.w > 0.5)
     {
@@ -189,8 +191,10 @@ float4 PSMain(PSIn input) : SV_TARGET
             discard;
         float3 baseCol = lerp(tex.rgb, pow(max(tex.rgb, 0.0), 2.2), isLinearHDR);
         float3 fogLinear = lerp(fogCol, pow(max(fogCol, 0.0), 2.2), isLinearHDR);
-        float3 col = baseCol * lerp(0.72, 0.92, gTint.a) * tipShade * ambient;
-        col = lerp(col, fogLinear, fogFactor * 0.35);
+        // Linear HDR pre-tonemap reflectance is ~0.32x of raw sRGB-to-linear albedo (FO4 auto-exposure amplifies dark scenes).
+        float hdrScale = lerp(0.85, 0.34, isLinearHDR);
+        float3 col = baseCol * hdrScale * tipShade * ambient * twilightTint;
+        col = lerp(col, fogLinear * lerp(1.0, 0.45, isLinearHDR), fogFactor * 0.35);
         return float4(col, alpha * lerp(1.0, 0.80, fogFactor));
     }
 
@@ -685,9 +689,9 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ID3D11ShaderResourceView* depthSRV = nullptr;
 			ID3D11DepthStencilView* depthDSV = nullptr;
 			++frameCounter_;
-			// Delay probe ~60 frames so Fallout 4's main scene depth buffer is definitely populated
-			if (!depthProbed_ && frameCounter_ >= 60) {
-				depthProbed_ = true;
+			// Probe as soon as Fallout 4's main scene depth buffer is live (frame 2+, retrying gently if still empty).
+			if (!depthProbed_ && frameCounter_ >= 2 && (frameCounter_ == 2 || (frameCounter_ % 10) == 0)) {
+			// Only mark depthProbed_ when we actually found a live scene depth buffer (avoids 2s startup delay).
 				const int sw = rd->renderWindow[0].windowWidth;
 				const int sh = rd->renderWindow[0].windowHeight;
 				int bestIdx = -1;
@@ -737,7 +741,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 						}
 					}
 				}
-				if (bestIdx >= 0) {
+				if (bestIdx >= 0 && bestLive) {
+					depthProbed_ = true;
 					resolvedDepthIdx_ = bestIdx;
 					D3D11_SHADER_RESOURCE_VIEW_DESC sdInfo{};
 					if (rd->depthStencilTargets[bestIdx].srViewDepth) {

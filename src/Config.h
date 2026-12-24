@@ -64,8 +64,11 @@ namespace SGC
 		float       bendStrength = 62.0f;
 		float       bendFlatten = 30.0f;
 		float       windStrength = 3.0f;
-		float       hdrBrightness = 0.70f;
+		float       hdrBrightness = 1.0f;
 		float       grassDensity = 1.0f;
+		float       midFarBrightness = 1.15f;
+		float       fogBlend = 0.82f;
+		float       pipboyLight = 0.38f;
 
 		static std::filesystem::path GetIniPath()
 		{
@@ -188,6 +191,9 @@ namespace SGC
 				windStrength = static_cast<float>(ReadDouble(L"DistantGrass", L"fWindStrength", windStrength, path));
 				hdrBrightness = static_cast<float>(ReadDouble(L"DistantGrass", L"fHdrBrightness", hdrBrightness, path));
 				grassDensity = static_cast<float>(ReadDouble(L"DistantGrass", L"fGrassDensity", grassDensity, path));
+				midFarBrightness = static_cast<float>(ReadDouble(L"DistantGrass", L"fMidFarBrightness", midFarBrightness, path));
+				fogBlend = static_cast<float>(ReadDouble(L"DistantGrass", L"fFogBlend", fogBlend, path));
+				pipboyLight = static_cast<float>(ReadDouble(L"DistantGrass", L"fPipboyLight", pipboyLight, path));
 				logRewrites = ReadBool(L"Seasons", L"bLogRewrites", logRewrites, path);
 				const bool forceOn = ReadBool(L"Seasons", L"bForceSeasonEnabled", forceSeason >= 0, path);
 				if (forceOn) {
@@ -219,6 +225,9 @@ namespace SGC
 			windStrength = static_cast<float>(ReadDouble(L"DistantGrass", L"WindStrength", windStrength, path));
 			hdrBrightness = static_cast<float>(ReadDouble(L"DistantGrass", L"HdrBrightness", hdrBrightness, path));
 			grassDensity = static_cast<float>(ReadDouble(L"DistantGrass", L"GrassDensity", grassDensity, path));
+			midFarBrightness = static_cast<float>(ReadDouble(L"DistantGrass", L"MidFarBrightness", midFarBrightness, path));
+			fogBlend = static_cast<float>(ReadDouble(L"DistantGrass", L"FogBlend", fogBlend, path));
+			pipboyLight = static_cast<float>(ReadDouble(L"DistantGrass", L"PipboyLight", pipboyLight, path));
 			logRewrites = ReadBool(L"Seasons", L"LogRewrites", logRewrites, path);
 			const bool forceOn = ReadBool(L"Seasons", L"ForceSeasonEnabled", forceSeason >= 0, path);
 			if (forceOn) {

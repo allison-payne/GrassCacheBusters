@@ -170,6 +170,42 @@
       }
     },
     {
+      "id": "fMidFarBrightness:DistantGrass",
+      "text": "Mid/Far Brightness",
+      "type": "slider",
+      "help": "Independent brightness multiplier for mid- and far-tier grass beyond 2,500u.",
+      "valueOptions": {
+        "min": 0.4,
+        "max": 2.0,
+        "step": 0.05,
+        "sourceType": "ModSettingFloat"
+      }
+    },
+    {
+      "id": "fFogBlend:DistantGrass",
+      "text": "Horizon Fog Blend",
+      "type": "slider",
+      "help": "How strongly mid/far grass blends and dissolves into the sky haze (higher = softer horizon fade).",
+      "valueOptions": {
+        "min": 0.0,
+        "max": 1.0,
+        "step": 0.02,
+        "sourceType": "ModSettingFloat"
+      }
+    },
+    {
+      "id": "fPipboyLight:DistantGrass",
+      "text": "Pip-Boy Light Intensity",
+      "type": "slider",
+      "help": "Subtle warm-neutral Pip-Boy flashlight bounce on near grass (0 = off).",
+      "valueOptions": {
+        "min": 0.0,
+        "max": 1.5,
+        "step": 0.02,
+        "sourceType": "ModSettingFloat"
+      }
+    },
+    {
       "id": "fGrassDensity:DistantGrass",
       "text": "Grass Density (Live Thinning)",
       "type": "slider",

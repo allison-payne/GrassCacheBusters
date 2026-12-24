@@ -54,8 +54,9 @@ struct alignas(16) FrameCB
 		float screenInfo[4]{ 1920.0f, 1080.0f, 0.0f, 0.0f };  // xy = backbuffer w,h; z = useDepthSRV (1/0); w = useDiffuseTex
 		float depthInfo[4]{ 1920.0f, 1080.0f, 0.0f, 0.0f };   // xy = depthSRV w,h; z = debugBands; w = ambient
 		float actors[6][4]{};                                  // xyz = foot worldPos, w = bend radius (0 = unused)
-		float reactParams[4]{ 62.0f, 30.0f, 3.0f, 0.70f };     // x = bendStrength, y = bendFlatten, z = windStrength, w = hdrBrightness
-		float backendInfo[4]{ 0.0f, 0.0f, 0.0f, 0.0f };        // x = hasCS (b5 live), y = hasENB, z = 0, w = 0
+		float reactParams[4]{ 62.0f, 30.0f, 3.0f, 1.0f };      // x = bendStrength, y = bendFlatten, z = windStrength, w = hdrBrightness
+		float backendInfo[4]{ 0.0f, 0.0f, 0.0f, 0.0f };        // x = hasCS (b5 live), y = hasENB, z = pipboyLightOn, w = 0
+		float lodParams[4]{ 1.15f, 0.82f, 0.38f, 0.0f };       // x = midFarBrightness, y = fogBlend, z = pipboyLight, w = 0
 	};
 
 	struct TuftVertex
@@ -84,6 +85,7 @@ cbuffer FrameCB : register(b0)
     float4 gActors[6];  // xyz = foot worldPos, w = bend radius (0 = unused)
     float4 gReact;      // x = bendStrength, y = bendFlatten, z = windStrength, w = hdrBrightness
     float4 gBackend;    // x = hasCS (SharedData b5 live), y = hasENB, z = pipboyLightOn
+    float4 gLodParams;  // x = midFarBrightness, y = fogBlend, z = pipboyLight
 };
 
 // Optional FO4 Community Shaders SharedData constant buffer (read-only; only read when gBackend.x > 0.5).
@@ -282,6 +284,9 @@ float4 PSMain(PSIn input) : SV_TARGET
         float3 baseCol = lerp(tex.rgb, pow(max(tex.rgb, 0.0), 2.2), isLinearHDR);
         float3 fogLinear = lerp(fogCol, pow(max(fogCol, 0.0), 2.2), isLinearHDR);
         float userMult = max(gReact.w, 0.05);
+        float midFarMult = max(gLodParams.x, 0.1);
+        float fogBlend = clamp(gLodParams.y, 0.0, 1.0);
+        float pipScale = max(gLodParams.z, 0.0);
         float tipMask = saturate(input.uv.y);
         float3 col;
 
@@ -291,6 +296,7 @@ float4 PSMain(PSIn input) : SV_TARGET
         //   Tier 2 (Far:   8000..18432u)-> ultra-fast diffuse + live sky haze dissolve
         bool isNear = (input.dist < 2500.0);
         bool isMid  = (!isNear && input.dist < 8000.0);
+        float tierMult = isNear ? userMult : (userMult * midFarMult);
         float3 varTint = (isNear || isMid)
             ? float3(1.0 + input.tintVar * 0.09, 1.0 + input.tintVar * 0.05, 1.0 - input.tintVar * 0.07)
             : float3(1.0, 1.0, 1.0);
@@ -299,7 +305,7 @@ float4 PSMain(PSIn input) : SV_TARGET
         if (gBackend.x > 0.5)
         {
             // Live FO4 Community Shaders SharedData (b5): matches dust storms, radstorms, fog, sunrise, and midnight!
-            float3 amb = max(float3(cs_AmbientSHR.x, cs_AmbientSHG.x, cs_AmbientSHB.x) * 0.28209479, 0.0);
+            float3 amb = max(float3(cs_AmbientSHR.x, cs_AmbientSHG.x, cs_AmbientSHB.x) * 0.28209479, 0.0) * 1.15;
             float3 dirCol = max(cs_DirLightColor.rgb, 0.0);
             float expScale = clamp(cs_PreExposure > 0.001 ? cs_PreExposure : 1.0, 0.5, 4.0);
             float lightLum = dot(amb + dirCol, float3(0.2126, 0.7152, 0.0722));
@@ -308,51 +314,53 @@ float4 PSMain(PSIn input) : SV_TARGET
                 if (isNear || isMid)
                 {
                     float3 L = normalize(cs_DirLightDirection.xyz + float3(0.0, 0.0, 0.0001));
-                    float ndl = saturate(dot(float3(0.0, 0.0, 1.0), L) * 0.55 + 0.45);
-                    float3 liveLight = amb + dirCol * (0.55 * ndl + 0.15);
-                    float bladeAO = lerp(0.42, 1.0, tipMask);
-                    col = baseCol * liveLight * bladeAO * expScale * 1.85 * userMult;
+                    // Wide wrapped N.L keeps sunset/low-sun backside blades from crushing black.
+                    float ndl = saturate(dot(float3(0.0, 0.0, 1.0), L) * 0.40 + 0.60);
+                    float3 liveLight = amb + dirCol * (0.55 * ndl + 0.20);
+                    float bladeAO = lerp(0.50, 1.0, tipMask);
+                    col = baseCol * liveLight * bladeAO * expScale * 1.85 * tierMult;
                     if (isNear)
                     {
-                        // Subsurface translucency: warm backlit glow when looking toward the sun.
+                        // Soft backlit subsurface translucency through sunset blades.
                         float3 V = normalize(gEyePos - input.wpos);
-                        float sss = pow(saturate(dot(-V, L)), 3.0) * tipMask;
-                        col += baseCol * dirCol * (sss * 0.75 * expScale * userMult);
+                        float sss = pow(saturate(dot(-V, L) * 0.5 + 0.5), 2.0) * (0.35 + 0.65 * tipMask);
+                        col += baseCol * dirCol * (sss * 0.55 * expScale * userMult);
                     }
-                    float3 fogHaze = max(amb, liveLight * 0.65) * expScale * 0.85 * userMult;
-                    col = lerp(col, fogHaze, fogFactor * 0.70);
+                    float3 fogHaze = max(amb, liveLight * 0.70) * expScale * 0.90 * tierMult;
+                    col = lerp(col, fogHaze, fogFactor * fogBlend);
                 }
                 else
                 {
                     // Tier 2 (Far): ultra-fast ambient + directional DC term straight into sky haze.
-                    float3 fastLight = amb + dirCol * 0.45;
-                    float3 fogHaze = max(amb, fastLight * 0.65) * expScale * 0.85 * userMult;
-                    col = baseCol * fastLight * expScale * 1.45 * userMult;
-                    col = lerp(col, fogHaze, fogFactor * 0.78);
+                    float3 fastLight = amb + dirCol * 0.50;
+                    float3 fogHaze = max(amb, fastLight * 0.70) * expScale * 0.90 * tierMult;
+                    col = baseCol * fastLight * expScale * 1.50 * tierMult;
+                    col = lerp(col, fogHaze, fogFactor * min(fogBlend * 1.08, 1.0));
                 }
             }
             else
             {
-                float hdrScale = lerp(0.85, 0.22, isLinearHDR) * userMult;
+                float hdrScale = lerp(0.85, 0.22, isLinearHDR) * tierMult;
                 col = baseCol * hdrScale * tipShade * ambient * sunTint;
-                col = lerp(col, fogLinear * lerp(1.0, 0.14, isLinearHDR) * ambient * sunTint * userMult, fogFactor * 0.65);
+                col = lerp(col, fogLinear * lerp(1.0, 0.14, isLinearHDR) * ambient * sunTint * tierMult, fogFactor * fogBlend);
             }
         }
         else
         {
             // Vanilla / ENB fallback: analytical time-of-day sun tint + user fHdrBrightness slider.
-            float hdrScale = lerp(0.85, 0.22, isLinearHDR) * userMult;
-            col = baseCol * hdrScale * (isNear || isMid ? lerp(0.42, 1.0, tipMask) : tipShade) * ambient * sunTint;
-            col = lerp(col, fogLinear * lerp(1.0, 0.14, isLinearHDR) * ambient * sunTint * userMult, fogFactor * 0.65);
+            float hdrScale = lerp(0.85, 0.22, isLinearHDR) * tierMult;
+            col = baseCol * hdrScale * (isNear || isMid ? lerp(0.50, 1.0, tipMask) : tipShade) * ambient * sunTint;
+            col = lerp(col, fogLinear * lerp(1.0, 0.14, isLinearHDR) * ambient * sunTint * tierMult, fogFactor * fogBlend);
         }
-        // Real-time Pip-Boy flashlight bounce (Tier 0 Near only).
-        if (isNear && gBackend.z > 0.5 && input.dist < 700.0)
+        // Subtle, neutral-warm Pip-Boy flashlight bounce (Tier 0 Near only) so dead brown grass stays brown!
+        if (isNear && gBackend.z > 0.5 && pipScale > 0.001 && input.dist < 650.0)
         {
-            float pipFalloff = saturate(1.0 - input.dist / 700.0);
+            float pipFalloff = saturate(1.0 - input.dist / 650.0);
             pipFalloff = pipFalloff * pipFalloff;
-            col += baseCol * float3(0.55, 1.0, 0.65) * (pipFalloff * 0.90 * max(gReact.w, 0.2));
+            col += baseCol * float3(0.82, 0.94, 0.84) * (pipFalloff * pipScale * max(userMult, 0.25));
         }
-        return float4(col, alpha * lerp(1.0, 0.12, fogFactor));
+        // Smooth full horizon dissolve so far clumps never pop before fading into haze.
+        return float4(col, alpha * (1.0 - fogFactor * fogBlend * 0.95));
     }
 
     // Fallback tapered blade mask if NIF/DDS didn't load
@@ -1008,6 +1016,10 @@ float4 PSMain(PSIn input) : SV_TARGET
 			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 				cb.backendInfo[2] = player->IsPipboyLightOn() ? 1.0f : 0.0f;
 			}
+			cb.lodParams[0] = std::clamp(cfg_->midFarBrightness, 0.2f, 2.5f);
+			cb.lodParams[1] = std::clamp(cfg_->fogBlend, 0.0f, 1.0f);
+			cb.lodParams[2] = std::clamp(cfg_->pipboyLight, 0.0f, 2.0f);
+			cb.lodParams[3] = 0.0f;
 
 			// Populate player + up to 5 closest nearby actors for reactive GPU grass bending (zero CPU per-grass cost).
 			if (cfg_->reactiveBend) {

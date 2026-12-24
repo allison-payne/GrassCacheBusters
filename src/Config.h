@@ -59,6 +59,11 @@ namespace SGC
 		int         distantPassBind = 0;    // 0=first RO rt0=10 after RW (#44), else Nth rt0=10 bind
 		bool        workshopExclusion = true;
 		float       workshopClearMargin = 12.0f;
+		bool        reactiveBend = true;
+		float       bendRadius = 72.0f;
+		float       bendStrength = 26.0f;
+		float       bendFlatten = 14.0f;
+		float       windStrength = 1.0f;
 
 		static std::filesystem::path GetIniPath()
 		{
@@ -174,6 +179,11 @@ namespace SGC
 				distantPassBind = ReadInt(L"DistantGrass", L"iPassBind", distantPassBind, path);
 				workshopExclusion = ReadBool(L"DistantGrass", L"bWorkshopExclusion", workshopExclusion, path);
 				workshopClearMargin = static_cast<float>(ReadDouble(L"DistantGrass", L"fWorkshopClearMargin", workshopClearMargin, path));
+				reactiveBend = ReadBool(L"DistantGrass", L"bReactiveBend", reactiveBend, path);
+				bendRadius = static_cast<float>(ReadDouble(L"DistantGrass", L"fBendRadius", bendRadius, path));
+				bendStrength = static_cast<float>(ReadDouble(L"DistantGrass", L"fBendStrength", bendStrength, path));
+				bendFlatten = static_cast<float>(ReadDouble(L"DistantGrass", L"fBendFlatten", bendFlatten, path));
+				windStrength = static_cast<float>(ReadDouble(L"DistantGrass", L"fWindStrength", windStrength, path));
 				logRewrites = ReadBool(L"Seasons", L"bLogRewrites", logRewrites, path);
 				const bool forceOn = ReadBool(L"Seasons", L"bForceSeasonEnabled", forceSeason >= 0, path);
 				if (forceOn) {
@@ -198,6 +208,11 @@ namespace SGC
 			distantPassBind = ReadInt(L"DistantGrass", L"PassBind", distantPassBind, path);
 			workshopExclusion = ReadBool(L"DistantGrass", L"WorkshopExclusion", workshopExclusion, path);
 			workshopClearMargin = static_cast<float>(ReadDouble(L"DistantGrass", L"WorkshopClearMargin", workshopClearMargin, path));
+			reactiveBend = ReadBool(L"DistantGrass", L"ReactiveBend", reactiveBend, path);
+			bendRadius = static_cast<float>(ReadDouble(L"DistantGrass", L"BendRadius", bendRadius, path));
+			bendStrength = static_cast<float>(ReadDouble(L"DistantGrass", L"BendStrength", bendStrength, path));
+			bendFlatten = static_cast<float>(ReadDouble(L"DistantGrass", L"BendFlatten", bendFlatten, path));
+			windStrength = static_cast<float>(ReadDouble(L"DistantGrass", L"WindStrength", windStrength, path));
 			logRewrites = ReadBool(L"Seasons", L"LogRewrites", logRewrites, path);
 			const bool forceOn = ReadBool(L"Seasons", L"ForceSeasonEnabled", forceSeason >= 0, path);
 			if (forceOn) {

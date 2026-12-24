@@ -97,6 +97,67 @@
       }
     },
     {
+      "text": "Reactive Grass & Wind",
+      "type": "section"
+    },
+    {
+      "id": "bReactiveBend:DistantGrass",
+      "text": "Enable Reactive Grass Bending",
+      "type": "switcher",
+      "help": "Bends and parts grass blades away from the player and nearby companions/NPCs on the GPU.",
+      "valueOptions": {
+        "sourceType": "ModSettingBool"
+      }
+    },
+    {
+      "id": "fBendRadius:DistantGrass",
+      "text": "Bend Radius",
+      "type": "slider",
+      "help": "Push radius around the player (world units). Nearby actors automatically use 80% of this radius.",
+      "valueOptions": {
+        "min": 24,
+        "max": 180,
+        "step": 4,
+        "sourceType": "ModSettingFloat"
+      }
+    },
+    {
+      "id": "fBendStrength:DistantGrass",
+      "text": "Bend Intensity",
+      "type": "slider",
+      "help": "How far grass blades push sideways away from actors (world units). Crank higher for a dramatic parting effect.",
+      "valueOptions": {
+        "min": 0,
+        "max": 80,
+        "step": 2,
+        "sourceType": "ModSettingFloat"
+      }
+    },
+    {
+      "id": "fBendFlatten:DistantGrass",
+      "text": "Bend Flatten",
+      "type": "slider",
+      "help": "How far grass tips press downward toward the dirt underfoot.",
+      "valueOptions": {
+        "min": 0,
+        "max": 48,
+        "step": 2,
+        "sourceType": "ModSettingFloat"
+      }
+    },
+    {
+      "id": "fWindStrength:DistantGrass",
+      "text": "Wind Wave Strength",
+      "type": "slider",
+      "help": "Multiplier for rolling wind waves across grass fields (0 = still, 1 = natural breeze, 3 = stormy).",
+      "valueOptions": {
+        "min": 0,
+        "max": 3,
+        "step": 0.1,
+        "sourceType": "ModSettingFloat"
+      }
+    },
+    {
       "text": "Workshop Exclusion",
       "type": "section"
     },

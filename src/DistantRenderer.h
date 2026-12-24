@@ -54,6 +54,7 @@ struct alignas(16) FrameCB
 		float screenInfo[4]{ 1920.0f, 1080.0f, 0.0f, 0.0f };  // xy = backbuffer w,h; z = useDepthSRV (1/0); w = useDiffuseTex
 		float depthInfo[4]{ 1920.0f, 1080.0f, 0.0f, 0.0f };   // xy = depthSRV w,h; z = debugBands; w = ambient
 		float actors[6][4]{};                                  // xyz = foot worldPos, w = bend radius (0 = unused)
+		float reactParams[4]{ 26.0f, 14.0f, 1.0f, 0.0f };      // x = bendStrength, y = bendFlatten, z = windStrength
 	};
 
 	struct TuftVertex
@@ -80,6 +81,7 @@ cbuffer FrameCB : register(b0)
     float4 gScreenInfo; // xy = backbuffer w,h, z = useDepthSRV, w = useDiffuseTex
     float4 gDepthInfo;  // xy = depthSRV w,h, z = debugBands, w = ambient
     float4 gActors[6];  // xyz = foot worldPos, w = bend radius (0 = unused)
+    float4 gReact;      // x = bendStrength, y = bendFlatten, z = windStrength
 };
 
 Texture2D<float>  gSceneDepth : register(t0);
@@ -112,8 +114,8 @@ PSIn VSMain(VSIn input)
     // Height-weighted rolling wind waves: roots (z=0) stay glued to the ground with zero stretching.
     float tipWeight = saturate(localPos.z / 48.0);
     float gust = 0.55 + 0.45 * sin(gTime * 0.42 + input.row0.w * 0.0018 + input.row1.w * 0.0021);
-    float swayX = sin(gTime * 1.35 + input.row0.w * 0.013 + input.row1.w * 0.017) * 2.8 * gust * tipWeight;
-    float swayY = cos(gTime * 1.05 + input.row0.w * 0.011 - input.row1.w * 0.015) * 1.6 * gust * tipWeight;
+    float swayX = sin(gTime * 1.35 + input.row0.w * 0.013 + input.row1.w * 0.017) * 2.8 * gust * gReact.z * tipWeight;
+    float swayY = cos(gTime * 1.05 + input.row0.w * 0.011 - input.row1.w * 0.015) * 1.6 * gust * gReact.z * tipWeight;
     localPos.x += swayX;
     localPos.y += swayY;
 
@@ -141,12 +143,12 @@ PSIn VSMain(VSIn input)
             {
                 float falloff = smoothstep(rad, 0.0, dist);
                 float2 dir = (dist > 0.01) ? (d / dist) : float2(1.0, 0.0);
-                push += dir * (falloff * 26.0);
+                push += dir * (falloff * gReact.x);
                 flatten = max(flatten, falloff);
             }
         }
         worldPos.xy += push * tipWeight;
-        worldPos.z -= flatten * 14.0 * tipWeight;
+        worldPos.z -= flatten * gReact.y * tipWeight;
     }
 
     o.pos = mul(gViewProj, float4(worldPos, 1.0));
@@ -836,48 +838,56 @@ float4 PSMain(PSIn input) : SV_TARGET
 			cb.depthInfo[2] = static_cast<float>(cfg_->distantDebugBands);
 			cb.depthInfo[3] = ambient;
 
-			// Populate player + up to 5 closest nearby actors for reactive GPU grass bending (zero CPU per-grass cost).
-			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
-				const auto ppos = player->GetPosition();
-				cb.actors[0][0] = ppos.x;
-				cb.actors[0][1] = ppos.y;
-				cb.actors[0][2] = ppos.z;
-				cb.actors[0][3] = 72.0f;
+			cb.reactParams[0] = cfg_->reactiveBend ? cfg_->bendStrength : 0.0f;
+			cb.reactParams[1] = cfg_->reactiveBend ? cfg_->bendFlatten : 0.0f;
+			cb.reactParams[2] = std::max(0.0f, cfg_->windStrength);
+			cb.reactParams[3] = 0.0f;
 
-				if (auto* pl = RE::ProcessLists::GetSingleton()) {
-					struct NearActor { float distSq; float x, y, z; };
-					NearActor nearActors[5]{};
-					int count = 0;
-					for (const auto& handle : pl->highActorHandles) {
-						auto actor = handle.get();
-						if (!actor || actor.get() == player) {
-							continue;
-						}
-						const auto apos = actor->GetPosition();
-						const float dx = apos.x - ppos.x;
-						const float dy = apos.y - ppos.y;
-						const float dz = apos.z - ppos.z;
-						const float dSq = dx * dx + dy * dy + dz * dz;
-						if (dSq > 1200.0f * 1200.0f) {
-							continue;
-						}
-						if (count < 5) {
-							nearActors[count++] = { dSq, apos.x, apos.y, apos.z };
-						} else {
-							int worst = 0;
-							for (int k = 1; k < 5; ++k) {
-								if (nearActors[k].distSq > nearActors[worst].distSq) worst = k;
+			// Populate player + up to 5 closest nearby actors for reactive GPU grass bending (zero CPU per-grass cost).
+			if (cfg_->reactiveBend) {
+				if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+					const auto ppos = player->GetPosition();
+					const float pRad = std::max(0.0f, cfg_->bendRadius);
+					cb.actors[0][0] = ppos.x;
+					cb.actors[0][1] = ppos.y;
+					cb.actors[0][2] = ppos.z;
+					cb.actors[0][3] = pRad;
+
+					if (auto* pl = RE::ProcessLists::GetSingleton()) {
+						struct NearActor { float distSq; float x, y, z; };
+						NearActor nearActors[5]{};
+						int count = 0;
+						for (const auto& handle : pl->highActorHandles) {
+							auto actor = handle.get();
+							if (!actor || actor.get() == player) {
+								continue;
 							}
-							if (dSq < nearActors[worst].distSq) {
-								nearActors[worst] = { dSq, apos.x, apos.y, apos.z };
+							const auto apos = actor->GetPosition();
+							const float dx = apos.x - ppos.x;
+							const float dy = apos.y - ppos.y;
+							const float dz = apos.z - ppos.z;
+							const float dSq = dx * dx + dy * dy + dz * dz;
+							if (dSq > 1200.0f * 1200.0f) {
+								continue;
+							}
+							if (count < 5) {
+								nearActors[count++] = { dSq, apos.x, apos.y, apos.z };
+							} else {
+								int worst = 0;
+								for (int k = 1; k < 5; ++k) {
+									if (nearActors[k].distSq > nearActors[worst].distSq) worst = k;
+								}
+								if (dSq < nearActors[worst].distSq) {
+									nearActors[worst] = { dSq, apos.x, apos.y, apos.z };
+								}
 							}
 						}
-					}
-					for (int k = 0; k < count; ++k) {
-						cb.actors[k + 1][0] = nearActors[k].x;
-						cb.actors[k + 1][1] = nearActors[k].y;
-						cb.actors[k + 1][2] = nearActors[k].z;
-						cb.actors[k + 1][3] = 58.0f;
+						for (int k = 0; k < count; ++k) {
+							cb.actors[k + 1][0] = nearActors[k].x;
+							cb.actors[k + 1][1] = nearActors[k].y;
+							cb.actors[k + 1][2] = nearActors[k].z;
+							cb.actors[k + 1][3] = pRad * 0.8f;
+						}
 					}
 				}
 			}

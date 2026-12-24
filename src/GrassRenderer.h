@@ -169,7 +169,6 @@ PSIn VSMain(VSIn input)
     float swayY = cos(gTime * 1.45 + input.row0.w * 0.011 - input.row1.w * 0.015) * 3.2 * gust * gReact.z * tipWeight;
     localPos.x += swayX;
     localPos.y += swayY;
-    localPos.z -= (abs(swayX) + abs(swayY)) * 0.14 * tipWeight;
 
     float4 lp = float4(localPos, 1.0);
     float3 worldPos;
@@ -318,24 +317,23 @@ float4 PSMain(PSIn input) : SV_TARGET
                     float ndl = saturate(dot(float3(0.0, 0.0, 1.0), L) * 0.40 + 0.60);
                     float3 liveLight = amb + dirCol * (0.55 * ndl + 0.20);
                     float bladeAO = lerp(0.50, 1.0, tipMask);
-                    col = baseCol * liveLight * bladeAO * expScale * 1.85 * tierMult;
+                    col = baseCol * liveLight * bladeAO * expScale * 0.55 * tierMult;
                     if (isNear)
                     {
                         // Soft backlit subsurface translucency through sunset blades.
                         float3 V = normalize(gEyePos - input.wpos);
                         float sss = pow(saturate(dot(-V, L) * 0.5 + 0.5), 2.0) * (0.35 + 0.65 * tipMask);
-                        col += baseCol * dirCol * (sss * 0.55 * expScale * userMult);
+                        col += baseCol * dirCol * (sss * 0.16 * expScale * userMult);
                     }
-                    float3 fogHaze = max(amb, liveLight * 0.70) * expScale * 0.90 * tierMult;
-                    col = lerp(col, fogHaze, fogFactor * fogBlend);
+                    // Soft HDR highlight shoulder prevents pale weeds from clipping cream-white in noon sun.
+                    col = col / (1.0 + col * 0.45);
                 }
                 else
                 {
-                    // Tier 2 (Far): match Tier 0/1 brightness at the 8,000u seam so sunlit ridges never step darker.
+                    // Tier 2 (Far): match Tier 0/1 brightness at the 8,000u seam; engine fog handles aerial color shift.
                     float3 fastLight = amb + dirCol * 0.62;
-                    float3 fogHaze = max(amb, fastLight * 0.70) * expScale * 0.90 * tierMult;
-                    col = baseCol * fastLight * expScale * 1.85 * tierMult;
-                    col = lerp(col, fogHaze, fogFactor * min(fogBlend * 1.08, 1.0));
+                    col = baseCol * fastLight * expScale * 0.55 * tierMult;
+                    col = col / (1.0 + col * 0.45);
                 }
             }
             else
@@ -688,9 +686,9 @@ float4 PSMain(PSIn input) : SV_TARGET
 
 			D3D11_SAMPLER_DESC cd{};
 			cd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-			cd.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
-			cd.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
-			cd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+			cd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+			cd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+			cd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
 			cd.MaxLOD = D3D11_FLOAT32_MAX;
 			if (FAILED(a_dev->CreateSamplerState(&cd, &colorSampler_))) return false;
 

@@ -66,8 +66,8 @@ namespace SGC
 		float       windStrength = 4.0f;
 		float       hdrBrightness = 1.0f;
 		float       grassDensity = 1.0f;
-		float       midFarBrightness = 2.0f;
-		float       fogBlend = 1.0f;
+		float       midFarBrightness = 1.0f;
+		float       fogBlend = 0.65f;
 		float       pipboyLight = 0.12f;
 
 		static std::filesystem::path GetIniPath()

@@ -83,7 +83,7 @@ cbuffer FrameCB : register(b0)
     float4 gDepthInfo;  // xy = depthSRV w,h, z = debugBands, w = ambient
     float4 gActors[6];  // xyz = foot worldPos, w = bend radius (0 = unused)
     float4 gReact;      // x = bendStrength, y = bendFlatten, z = windStrength, w = hdrBrightness
-    float4 gBackend;    // x = hasCS (SharedData b5 live), y = hasENB
+    float4 gBackend;    // x = hasCS (SharedData b5 live), y = hasENB, z = pipboyLightOn
 };
 
 // Optional FO4 Community Shaders SharedData constant buffer (read-only; only read when gBackend.x > 0.5).
@@ -273,22 +273,25 @@ float4 PSMain(PSIn input) : SV_TARGET
         {
             // Live FO4 Community Shaders SharedData (b5): matches dust storms, radstorms, fog, sunrise, and midnight!
             float3 amb = max(float3(cs_AmbientSHR.x, cs_AmbientSHG.x, cs_AmbientSHB.x) * 0.28209479, 0.0);
-            float3 dir = max(cs_DirLightColor.rgb, 0.0) * 0.35;
+            float3 dir = max(cs_DirLightColor.rgb, 0.0) * 0.55;
             float3 liveLight = amb + dir;
-            float expScale = clamp(cs_PreExposure > 0.001 ? cs_PreExposure : 1.0, 0.25, 4.0);
+            float expScale = clamp(cs_PreExposure > 0.001 ? cs_PreExposure : 1.0, 0.5, 4.0);
             float userMult = max(gReact.w, 0.05);
             // Soft sanity blend so if a pass clears b5 to black, grass never vanishes.
             float lightLum = dot(liveLight, float3(0.2126, 0.7152, 0.0722));
             if (lightLum > 0.0005)
             {
-                col = baseCol * liveLight * tipShade * expScale * 0.75 * userMult;
-                col = lerp(col, liveLight * 0.35 * expScale * userMult, fogFactor * 0.35);
+                // Keep base AO gentle so sunset/twilight stays rich rather than crushing to black.
+                float bladeAO = lerp(0.44, 1.0, saturate(input.uv.y));
+                float3 fogHaze = max(amb, liveLight * 0.65) * expScale * 0.85 * userMult;
+                col = baseCol * liveLight * bladeAO * expScale * 1.85 * userMult;
+                col = lerp(col, fogHaze, fogFactor * 0.70);
             }
             else
             {
                 float hdrScale = lerp(0.85, 0.22, isLinearHDR) * userMult;
                 col = baseCol * hdrScale * tipShade * ambient * sunTint;
-                col = lerp(col, fogLinear * lerp(1.0, 0.14, isLinearHDR) * ambient * sunTint * userMult, fogFactor * 0.35);
+                col = lerp(col, fogLinear * lerp(1.0, 0.14, isLinearHDR) * ambient * sunTint * userMult, fogFactor * 0.65);
             }
         }
         else
@@ -296,9 +299,16 @@ float4 PSMain(PSIn input) : SV_TARGET
             // Vanilla / ENB fallback: analytical time-of-day sun tint + user fHdrBrightness slider.
             float hdrScale = lerp(0.85, 0.22, isLinearHDR) * max(gReact.w, 0.05);
             col = baseCol * hdrScale * tipShade * ambient * sunTint;
-            col = lerp(col, fogLinear * lerp(1.0, 0.14, isLinearHDR) * ambient * sunTint * max(gReact.w, 0.05), fogFactor * 0.35);
+            col = lerp(col, fogLinear * lerp(1.0, 0.14, isLinearHDR) * ambient * sunTint * max(gReact.w, 0.05), fogFactor * 0.65);
         }
-        return float4(col, alpha * lerp(1.0, 0.80, fogFactor));
+        // Real-time Pip-Boy flashlight bounce around the player when toggled on.
+        if (gBackend.z > 0.5 && input.dist < 700.0)
+        {
+            float pipFalloff = saturate(1.0 - input.dist / 700.0);
+            pipFalloff = pipFalloff * pipFalloff;
+            col += baseCol * float3(0.55, 1.0, 0.65) * (pipFalloff * 0.90 * max(gReact.w, 0.2));
+        }
+        return float4(col, alpha * lerp(1.0, 0.12, fogFactor));
     }
 
     // Fallback tapered blade mask if NIF/DDS didn't load
@@ -951,6 +961,9 @@ float4 PSMain(PSIn input) : SV_TARGET
 				}
 			}
 			cb.backendInfo[1] = hasENB_ ? 1.0f : 0.0f;
+			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+				cb.backendInfo[2] = player->IsPipboyLightOn() ? 1.0f : 0.0f;
+			}
 
 			// Populate player + up to 5 closest nearby actors for reactive GPU grass bending (zero CPU per-grass cost).
 			if (cfg_->reactiveBend) {

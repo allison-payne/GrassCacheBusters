@@ -176,7 +176,7 @@
       "help": "Independent brightness multiplier for mid- and far-tier grass beyond 2,500u.",
       "valueOptions": {
         "min": 0.4,
-        "max": 2.0,
+        "max": 3.0,
         "step": 0.05,
         "sourceType": "ModSettingFloat"
       }

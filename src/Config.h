@@ -63,12 +63,12 @@ namespace SGC
 		float       bendRadius = 132.0f;
 		float       bendStrength = 62.0f;
 		float       bendFlatten = 30.0f;
-		float       windStrength = 3.0f;
+		float       windStrength = 4.0f;
 		float       hdrBrightness = 1.0f;
 		float       grassDensity = 1.0f;
-		float       midFarBrightness = 1.15f;
-		float       fogBlend = 0.82f;
-		float       pipboyLight = 0.38f;
+		float       midFarBrightness = 2.0f;
+		float       fogBlend = 1.0f;
+		float       pipboyLight = 0.12f;
 
 		static std::filesystem::path GetIniPath()
 		{

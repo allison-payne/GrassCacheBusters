@@ -66,11 +66,12 @@ jobs:
           Compress-Archive -Path "$m1/*" -DestinationPath "dist/SeasonGrassCache-F4SE-$tag.zip" -Force
 
           # Module 2: Grass Cache Busters (MO2 Plugin + Standalone CLI)
+          # Put offline_gen.py + season_rules.json in plugins/grass_cache_busters/ so MO2 doesn't try to load offline_gen.py as a plugin!
           $m2 = "dist/_m2"
-          New-Item -ItemType Directory -Force -Path "$m2/plugins", "$m2/standalone" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$m2/plugins/grass_cache_busters", "$m2/standalone" | Out-Null
           Copy-Item "mo2-plugin/grass_cache_generator.py" "$m2/plugins/"
-          Copy-Item "offline_gen.py" "$m2/plugins/"
-          Copy-Item "season_rules.json" "$m2/plugins/"
+          Copy-Item "offline_gen.py" "$m2/plugins/grass_cache_busters/"
+          Copy-Item "season_rules.json" "$m2/plugins/grass_cache_busters/"
           Copy-Item "run_standalone.py" "$m2/standalone/"
           Copy-Item "offline_gen.py" "$m2/standalone/"
           Copy-Item "season_rules.json" "$m2/standalone/"

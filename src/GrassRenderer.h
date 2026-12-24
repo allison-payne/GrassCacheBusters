@@ -54,9 +54,9 @@ struct alignas(16) FrameCB
 		float screenInfo[4]{ 1920.0f, 1080.0f, 0.0f, 0.0f };  // xy = backbuffer w,h; z = useDepthSRV (1/0); w = useDiffuseTex
 		float depthInfo[4]{ 1920.0f, 1080.0f, 0.0f, 0.0f };   // xy = depthSRV w,h; z = debugBands; w = ambient
 		float actors[6][4]{};                                  // xyz = foot worldPos, w = bend radius (0 = unused)
-		float reactParams[4]{ 62.0f, 30.0f, 3.0f, 1.0f };      // x = bendStrength, y = bendFlatten, z = windStrength, w = hdrBrightness
+		float reactParams[4]{ 62.0f, 30.0f, 4.0f, 1.0f };      // x = bendStrength, y = bendFlatten, z = windStrength, w = hdrBrightness
 		float backendInfo[4]{ 0.0f, 0.0f, 0.0f, 0.0f };        // x = hasCS (b5 live), y = hasENB, z = pipboyLightOn, w = 0
-		float lodParams[4]{ 1.15f, 0.82f, 0.38f, 0.0f };       // x = midFarBrightness, y = fogBlend, z = pipboyLight, w = 0
+		float lodParams[4]{ 2.0f, 1.0f, 0.12f, 0.0f };         // x = midFarBrightness, y = fogBlend, z = pipboyLight, w = 0
 	};
 
 	struct TuftVertex
@@ -1102,10 +1102,27 @@ float4 PSMain(PSIn input) : SV_TARGET
 							vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height, vp.MinDepth, vp.MaxDepth, targetW, targetH);
 					}
 				} else if (!dstBoundsProbed_) {
-					// First frame saw full-res viewport: probe DST[3] once to catch an active sub-rect immediately.
+					// First frame saw full-res viewport: check cached sub-rect for this target resolution first
+					// (skips the ~1.2s synchronous GPU CopyResource + Map stall on every subsequent launch!).
 					dstBoundsProbed_ = true;
+					const auto cachePath = std::filesystem::path("Data/F4SE/Plugins/SeasonGrassCache.vp");
+					{
+						std::ifstream vin(cachePath);
+						int cw = 0, ch = 0, tw = 0, th = 0;
+						if (vin >> cw >> ch >> tw >> th && tw == static_cast<int>(targetW) && th == static_cast<int>(targetH) &&
+							cw > 320 && ch > 180 && (cw < tw - 16 || ch < th - 16)) {
+							subVp_ = vp;
+							subVp_.TopLeftX = 0.0f;
+							subVp_.TopLeftY = 0.0f;
+							subVp_.Width = static_cast<float>(cw);
+							subVp_.Height = static_cast<float>(ch);
+							hasSubVp_ = true;
+							REX::INFO("SGC [Renderer]: loaded cached DST[{}] active sub-rect ({}x{} inside {}x{}, z={:.2f}..{:.2f})"sv,
+								dIdx, cw, ch, tw, th, subVp_.MinDepth, subVp_.MaxDepth);
+						}
+					}
 					const auto& pdt = rd->depthStencilTargets[dIdx];
-					if (pdt.texture) {
+					if (!hasSubVp_ && pdt.texture) {
 						D3D11_TEXTURE2D_DESC td{};
 						pdt.texture->GetDesc(&td);
 						if (td.Format == DXGI_FORMAT_R24G8_TYPELESS && td.Width >= 640 && td.Height >= 360) {
@@ -1152,7 +1169,11 @@ float4 PSMain(PSIn input) : SV_TARGET
 										subVp_.Width = static_cast<float>(maxX);
 										subVp_.Height = static_cast<float>(maxY);
 										hasSubVp_ = true;
-										REX::INFO("SGC [Renderer]: probed DST[{}] active sub-rect ({}x{} inside {}x{}, z={:.2f}..{:.2f})"sv,
+										std::ofstream vout(cachePath, std::ios::trunc);
+										if (vout) {
+											vout << maxX << ' ' << maxY << ' ' << td.Width << ' ' << td.Height << '\n';
+										}
+										REX::INFO("SGC [Renderer]: probed & cached DST[{}] active sub-rect ({}x{} inside {}x{}, z={:.2f}..{:.2f})"sv,
 											dIdx, maxX, maxY, td.Width, td.Height, subVp_.MinDepth, subVp_.MaxDepth);
 									}
 								}

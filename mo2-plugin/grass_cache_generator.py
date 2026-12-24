@@ -92,8 +92,8 @@ def _find_python() -> list[str] | None:
 
 def _find_offline_gen() -> Path:
     for cand in (
-        _HERE / "offline_gen.py",
         _HERE / "grass_cache_busters" / "offline_gen.py",
+        _HERE / "offline_gen.py",
         Path(r"G:\Repositories\GrassCacheBusters\offline_gen.py"),
         Path(r"G:\Repositories\SeasonGrassCache\offline_gen.py"),
     ):

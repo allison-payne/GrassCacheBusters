@@ -54,7 +54,8 @@ struct alignas(16) FrameCB
 		float screenInfo[4]{ 1920.0f, 1080.0f, 0.0f, 0.0f };  // xy = backbuffer w,h; z = useDepthSRV (1/0); w = useDiffuseTex
 		float depthInfo[4]{ 1920.0f, 1080.0f, 0.0f, 0.0f };   // xy = depthSRV w,h; z = debugBands; w = ambient
 		float actors[6][4]{};                                  // xyz = foot worldPos, w = bend radius (0 = unused)
-		float reactParams[4]{ 62.0f, 30.0f, 3.0f, 1.0f };      // x = bendStrength, y = bendFlatten, z = windStrength, w = hdrBrightness
+		float reactParams[4]{ 62.0f, 30.0f, 3.0f, 0.70f };     // x = bendStrength, y = bendFlatten, z = windStrength, w = hdrBrightness
+		float backendInfo[4]{ 0.0f, 0.0f, 0.0f, 0.0f };        // x = hasCS (b5 live), y = hasENB, z = 0, w = 0
 	};
 
 	struct TuftVertex
@@ -82,6 +83,43 @@ cbuffer FrameCB : register(b0)
     float4 gDepthInfo;  // xy = depthSRV w,h, z = debugBands, w = ambient
     float4 gActors[6];  // xyz = foot worldPos, w = bend radius (0 = unused)
     float4 gReact;      // x = bendStrength, y = bendFlatten, z = windStrength, w = hdrBrightness
+    float4 gBackend;    // x = hasCS (SharedData b5 live), y = hasENB
+};
+
+// Optional FO4 Community Shaders SharedData constant buffer (read-only; only read when gBackend.x > 0.5).
+cbuffer CSSharedData : register(b5)
+{
+    float4 cs_WaterData[25];
+    float4 cs_DirLightDirection;
+    float4 cs_DirLightColor;
+    float4 cs_SunDirection;
+    float4 cs_SunColor;
+    float4 cs_MasserDirection;
+    float4 cs_MasserColor;
+    float4 cs_SecundaDirection;
+    float4 cs_SecundaColor;
+    float4 cs_CameraData;
+    float4 cs_BufferDim;
+    float  cs_Timer;
+    uint   cs_FrameCount;
+    uint   cs_FrameCountAlwaysActive;
+    uint   cs_InInterior;
+    uint   cs_HasDirectionalShadows;
+    uint   cs_InMapMenu;
+    uint   cs_HideSky;
+    float  cs_MipBias;
+    float  cs_WaterSystemHeight;
+    uint   cs_PostWaterComposite;
+    uint   cs_ResetHistory;
+    uint   cs_TonemapOwner;
+    float4 cs_AmbientSHR;
+    float4 cs_AmbientSHG;
+    float4 cs_AmbientSHB;
+    float4 cs_HDRData;
+    float  cs_PreExposure;
+    float  cs_RcpPreExposure;
+    float  cs_PreviousPreExposure;
+    float  cs_PreExposureHistoryRatio;
 };
 
 Texture2D<float>  gSceneDepth : register(t0);
@@ -230,10 +268,36 @@ float4 PSMain(PSIn input) : SV_TARGET
             discard;
         float3 baseCol = lerp(tex.rgb, pow(max(tex.rgb, 0.0), 2.2), isLinearHDR);
         float3 fogLinear = lerp(fogCol, pow(max(fogCol, 0.0), 2.2), isLinearHDR);
-        // Linear HDR pre-tonemap reflectance is ~0.22x of raw sRGB-to-linear albedo (FO4 auto-exposure amplifies dark scenes).
-        float hdrScale = lerp(0.85, 0.22, isLinearHDR) * max(gReact.w, 0.05);
-        float3 col = baseCol * hdrScale * tipShade * ambient * sunTint;
-        col = lerp(col, fogLinear * lerp(1.0, 0.14, isLinearHDR) * ambient * sunTint * max(gReact.w, 0.05), fogFactor * 0.35);
+        float3 col;
+        if (gBackend.x > 0.5)
+        {
+            // Live FO4 Community Shaders SharedData (b5): matches dust storms, radstorms, fog, sunrise, and midnight!
+            float3 amb = max(float3(cs_AmbientSHR.x, cs_AmbientSHG.x, cs_AmbientSHB.x) * 0.28209479, 0.0);
+            float3 dir = max(cs_DirLightColor.rgb, 0.0) * 0.35;
+            float3 liveLight = amb + dir;
+            float expScale = clamp(cs_PreExposure > 0.001 ? cs_PreExposure : 1.0, 0.25, 4.0);
+            float userMult = max(gReact.w, 0.05);
+            // Soft sanity blend so if a pass clears b5 to black, grass never vanishes.
+            float lightLum = dot(liveLight, float3(0.2126, 0.7152, 0.0722));
+            if (lightLum > 0.0005)
+            {
+                col = baseCol * liveLight * tipShade * expScale * 0.75 * userMult;
+                col = lerp(col, liveLight * 0.35 * expScale * userMult, fogFactor * 0.35);
+            }
+            else
+            {
+                float hdrScale = lerp(0.85, 0.22, isLinearHDR) * userMult;
+                col = baseCol * hdrScale * tipShade * ambient * sunTint;
+                col = lerp(col, fogLinear * lerp(1.0, 0.14, isLinearHDR) * ambient * sunTint * userMult, fogFactor * 0.35);
+            }
+        }
+        else
+        {
+            // Vanilla / ENB fallback: analytical time-of-day sun tint + user fHdrBrightness slider.
+            float hdrScale = lerp(0.85, 0.22, isLinearHDR) * max(gReact.w, 0.05);
+            col = baseCol * hdrScale * tipShade * ambient * sunTint;
+            col = lerp(col, fogLinear * lerp(1.0, 0.14, isLinearHDR) * ambient * sunTint * max(gReact.w, 0.05), fogFactor * 0.35);
+        }
         return float4(col, alpha * lerp(1.0, 0.80, fogFactor));
     }
 
@@ -269,6 +333,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 		ID3D11PixelShader* ps = nullptr;
 		ID3D11Buffer* vsCB = nullptr;
 		ID3D11Buffer* psCB = nullptr;
+		ID3D11Buffer* psCB5 = nullptr;
 		ID3D11ShaderResourceView* psSRV[2]{};
 		ID3D11SamplerState* psSamp[2]{};
 		ID3D11Buffer* vb[2]{};
@@ -292,6 +357,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ctx->PSGetShader(&ps, nullptr, nullptr);
 			ctx->VSGetConstantBuffers(0, 1, &vsCB);
 			ctx->PSGetConstantBuffers(0, 1, &psCB);
+			ctx->PSGetConstantBuffers(5, 1, &psCB5);
 			ctx->PSGetShaderResources(0, 2, psSRV);
 			ctx->PSGetSamplers(0, 2, psSamp);
 			ctx->IAGetVertexBuffers(0, 2, vb, vbStrides, vbOffsets);
@@ -312,6 +378,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ctx->PSSetShader(ps, nullptr, 0);
 			ctx->VSSetConstantBuffers(0, 1, &vsCB);
 			ctx->PSSetConstantBuffers(0, 1, &psCB);
+			ctx->PSSetConstantBuffers(5, 1, &psCB5);
 			ctx->PSSetShaderResources(0, 2, psSRV);
 			ctx->PSSetSamplers(0, 2, psSamp);
 			ctx->IASetVertexBuffers(0, 2, vb, vbStrides, vbOffsets);
@@ -327,6 +394,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 			if (ps) ps->Release();
 			if (vsCB) vsCB->Release();
 			if (psCB) psCB->Release();
+			if (psCB5) psCB5->Release();
 			for (auto* p : psSRV) if (p) p->Release();
 			for (auto* p : psSamp) if (p) p->Release();
 			for (auto* p : vb) if (p) p->Release();
@@ -849,6 +917,41 @@ float4 PSMain(PSIn input) : SV_TARGET
 			cb.reactParams[2] = std::max(0.0f, cfg_->windStrength);
 			cb.reactParams[3] = std::clamp(cfg_->hdrBrightness, 0.2f, 2.5f);
 
+			// Auto-detect FO4 Community Shaders (b5 SharedData) vs ENB vs Vanilla once.
+			if (!backendDetected_) {
+				backendDetected_ = true;
+				hasCSModule_ = (GetModuleHandleW(L"FO4CommunityShaders.dll") != nullptr);
+				std::error_code ec;
+				hasENB_ = std::filesystem::exists("enbseries.ini", ec) || std::filesystem::exists("d3d11.dll", ec);
+				REX::INFO("SGC [Renderer]: lighting backend detect -> CommunityShaders={}, ENB={}, VanillaFallback={}"sv,
+					hasCSModule_, hasENB_, (!hasCSModule_ && !hasENB_));
+			}
+			// Check whether FO4CS SharedData constant buffer (slot b5, >= 688 bytes) is currently bound.
+			ComPtr<ID3D11Buffer> csCB;
+			if (hasCSModule_) {
+				ctx->PSGetConstantBuffers(5, 1, &csCB);
+				if (!csCB) {
+					ctx->VSGetConstantBuffers(5, 1, &csCB);
+				}
+				if (csCB) {
+					D3D11_BUFFER_DESC cbd{};
+					csCB->GetDesc(&cbd);
+					if (cbd.ByteWidth >= 688) {
+						if (!loggedCSBind_) {
+							loggedCSBind_ = true;
+							REX::INFO("SGC [Renderer]: bound live FO4CS SharedData (b5, {} bytes) for weather/time lighting"sv, cbd.ByteWidth);
+						}
+						cb.backendInfo[0] = 1.0f;
+						// Ensure PS sees b5 even if it was only bound on VS.
+						ID3D11Buffer* psB5[1]{ csCB.Get() };
+						ctx->PSSetConstantBuffers(5, 1, psB5);
+					} else {
+						csCB.Reset();
+					}
+				}
+			}
+			cb.backendInfo[1] = hasENB_ ? 1.0f : 0.0f;
+
 			// Populate player + up to 5 closest nearby actors for reactive GPU grass bending (zero CPU per-grass cost).
 			if (cfg_->reactiveBend) {
 				if (auto* player = RE::PlayerCharacter::GetSingleton()) {
@@ -1069,6 +1172,10 @@ float4 PSMain(PSIn input) : SV_TARGET
 		int rt10BindSeq_ = 0;
 		bool resourcesReady_ = false;
 		bool depthProbed_ = false;
+		bool backendDetected_ = false;
+		bool hasCSModule_ = false;
+		bool hasENB_ = false;
+		bool loggedCSBind_ = false;
 		bool depthSameRes_ = false;
 		int resolvedDepthIdx_ = -1;
 		bool dstBoundsProbed_ = false;
